@@ -112,6 +112,7 @@ export default function SalesIndex() {
         router.get('/sales', params, {
             preserveState: true,
             preserveScroll: true,
+            only: ['sales', 'summary', 'filters'],
         });
     };
 
@@ -122,7 +123,15 @@ export default function SalesIndex() {
         setDateFrom('');
         setDateTo('');
         setBranchId('');
-        router.get('/sales', {}, { preserveState: true, preserveScroll: true });
+        router.get(
+            '/sales',
+            {},
+            {
+                preserveState: true,
+                preserveScroll: true,
+                only: ['sales', 'summary', 'filters'],
+            },
+        );
     };
 
     const hasActiveFilters = Boolean(
@@ -151,6 +160,8 @@ export default function SalesIndex() {
                 <div className="min-w-0">
                     <Link
                         href={`/sales/${sale.id}`}
+                        prefetch="hover"
+                        cacheFor="30s"
                         className="font-mono-num text-sm font-semibold text-primary hover:underline"
                         onClick={(e) => e.stopPropagation()}
                     >

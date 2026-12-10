@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from 'react';
 import { useForm } from '@inertiajs/react';
-import { z } from 'zod';
 import {
     ChevronDown,
     ChevronUp,
@@ -14,19 +13,28 @@ import {
     UserCheck,
     Users,
 } from 'lucide-react';
-import { AuthLayout } from '@/layouts';
+import { AuthLayout } from '@/layouts/AuthLayout';
 import { Alert, Button, Input } from '@/components';
 import type { PageProps } from '@/types';
 
-const loginSchema = z.object({
-    email: z
-        .string()
-        .trim()
-        .min(1, 'Ingrese su correo electrónico.')
-        .email('Ingrese un correo electrónico válido.'),
-    password: z.string().min(1, 'Ingrese su contraseña.'),
-    remember: z.boolean(),
-});
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function validateLoginForm(data: {
+    email: string;
+    password: string;
+}): { email?: string; password?: string } {
+    const errors: { email?: string; password?: string } = {};
+    const trimmedEmail = data.email.trim();
+    if (!trimmedEmail) {
+        errors.email = 'Ingrese su correo electrónico.';
+    } else if (!EMAIL_PATTERN.test(trimmedEmail)) {
+        errors.email = 'Ingrese un correo electrónico válido.';
+    }
+    if (!data.password) {
+        errors.password = 'Ingrese su contraseña.';
+    }
+    return errors;
+}
 
 interface DemoAccount {
     role: string;
@@ -91,18 +99,8 @@ export default function Login({ status }: LoginPageProps) {
         event.preventDefault();
         setClientErrors({});
 
-        const parsed = loginSchema.safeParse(data);
-        if (!parsed.success) {
-            const fieldErrors: { email?: string; password?: string } = {};
-            for (const issue of parsed.error.issues) {
-                const key = issue.path[0];
-                if (key === 'email' && !fieldErrors.email) {
-                    fieldErrors.email = issue.message;
-                }
-                if (key === 'password' && !fieldErrors.password) {
-                    fieldErrors.password = issue.message;
-                }
-            }
+        const fieldErrors = validateLoginForm(data);
+        if (fieldErrors.email || fieldErrors.password) {
             setClientErrors(fieldErrors);
             return;
         }

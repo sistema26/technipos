@@ -6,11 +6,15 @@ use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
 use App\Support\AuditLogger;
+use App\Support\TenantContextCache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class BranchManagementService
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
     /**
      * @param  array<string, mixed>  $data
      */
@@ -45,6 +49,8 @@ class BranchManagementService
                 new: $this->snapshot($branch),
                 user: $actor,
             );
+
+            $this->contextCache->forgetBranches((int) $business->id);
 
             return $branch;
         });
@@ -97,6 +103,8 @@ class BranchManagementService
                 user: $actor,
             );
 
+            $this->contextCache->forgetBranches((int) $branch->business_id);
+
             return $branch->refresh();
         });
     }
@@ -121,6 +129,8 @@ class BranchManagementService
                 new: $this->snapshot($branch),
                 user: $actor,
             );
+
+            $this->contextCache->forgetBranches((int) $branch->business_id);
 
             return $branch->refresh();
         });

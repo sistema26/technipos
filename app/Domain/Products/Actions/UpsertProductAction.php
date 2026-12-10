@@ -34,6 +34,7 @@ class UpsertProductAction
         ?Product $product = null,
         ?UploadedFile $image = null,
         bool $removeImage = false,
+        bool $loadRelations = true,
     ): Product {
         $isUpdate = $product instanceof Product;
 
@@ -62,7 +63,8 @@ class UpsertProductAction
             $salePrice,
             $minimumStock,
             $image,
-            $removeImage
+            $removeImage,
+            $loadRelations
         ): Product {
             $oldValues = null;
             $oldImagePath = null;
@@ -107,36 +109,38 @@ class UpsertProductAction
                 $product = Product::query()->create($attributes);
             }
 
+            $presentationsCount = $isUpdate
+                ? $product->productUnits->count()
+                : 0;
+
             if (array_key_exists('product_units', $data) && is_array($data['product_units'])) {
-                $this->syncProductUnits($product, $data['product_units'], $user, $isUpdate);
+                $presentationsCount = $this->syncProductUnits($product, $data['product_units'], $user, $isUpdate);
             }
 
             if (! $isUpdate && $branch instanceof Branch) {
-                StockBalance::query()->firstOrCreate(
-                    [
-                        'business_id' => $business->id,
-                        'branch_id' => $branch->id,
-                        'product_id' => $product->id,
-                    ],
-                    [
-                        'quantity' => '0.0000',
-                        'reserved_quantity' => '0.0000',
-                        'average_cost' => $purchaseCost,
-                    ]
-                );
+                StockBalance::query()->create([
+                    'business_id' => $business->id,
+                    'branch_id' => $branch->id,
+                    'product_id' => $product->id,
+                    'quantity' => '0.0000',
+                    'reserved_quantity' => '0.0000',
+                    'average_cost' => $purchaseCost,
+                ]);
             }
 
             if (($removeImage || $image instanceof UploadedFile) && $oldImagePath !== null && $oldImagePath !== $imagePath) {
                 $this->imageService->delete($oldImagePath);
             }
 
-            $product->load(['category.parent', 'baseUnit', 'productUnits.unit']);
+            if ($loadRelations) {
+                $product->load(['category.parent', 'baseUnit', 'productUnits.unit']);
+            }
 
             AuditLogger::record(
                 action: $isUpdate ? 'product.updated' : 'product.created',
                 subject: $product,
                 old: $oldValues,
-                new: $this->snapshotProduct($product),
+                new: $this->snapshotProduct($product, $presentationsCount),
                 user: $user
             );
 
@@ -147,9 +151,11 @@ class UpsertProductAction
     /**
      * @param  array<int, array<string, mixed>>  $presentations
      */
-    private function syncProductUnits(Product $product, array $presentations, User $user, bool $isUpdate): void
+    private function syncProductUnits(Product $product, array $presentations, User $user, bool $isUpdate): int
     {
-        $existingByUnitId = $product->productUnits()->get()->keyBy('unit_id');
+        $existingByUnitId = $isUpdate
+            ? $product->productUnits()->get()->keyBy('unit_id')
+            : collect();
         $keptIds = [];
         $canEditPrice = $user->can('products.edit_price');
 
@@ -205,17 +211,21 @@ class UpsertProductAction
             }
         }
 
-        $deleteQuery = ProductUnit::query()->where('product_id', $product->id);
-        if ($keptIds !== []) {
-            $deleteQuery->whereNotIn('id', $keptIds);
+        if ($isUpdate) {
+            $deleteQuery = ProductUnit::query()->where('product_id', $product->id);
+            if ($keptIds !== []) {
+                $deleteQuery->whereNotIn('id', $keptIds);
+            }
+            $deleteQuery->delete();
         }
-        $deleteQuery->delete();
+
+        return count($keptIds);
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function snapshotProduct(Product $product): array
+    private function snapshotProduct(Product $product, ?int $presentationsCount = null): array
     {
         return [
             'sku' => $product->sku,
@@ -227,7 +237,7 @@ class UpsertProductAction
             'sale_price' => (string) $product->sale_price,
             'minimum_stock' => (string) $product->minimum_stock,
             'is_active' => (bool) $product->is_active,
-            'presentations_count' => $product->productUnits->count(),
+            'presentations_count' => $presentationsCount ?? $product->productUnits->count(),
         ];
     }
 }

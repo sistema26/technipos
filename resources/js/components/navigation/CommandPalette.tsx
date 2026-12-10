@@ -182,7 +182,10 @@ export function CommandPalette({
                                     <button
                                         key={item.id}
                                         type="button"
-                                        onMouseEnter={() => setActiveIndex(idx)}
+                                        onMouseEnter={() => {
+                                            setActiveIndex(idx);
+                                            router.prefetch(item.href, {}, { cacheFor: '30s' });
+                                        }}
                                         onClick={() => navigateTo(item.href)}
                                         className={cn(
                                             'flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm transition-colors',

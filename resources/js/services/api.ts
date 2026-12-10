@@ -1,3 +1,5 @@
+import { router } from '@inertiajs/react';
+
 /**
  * Typed JSON API client for TechNiPos (`/api/*` & web JSON endpoints).
  * Automatically attaches Laravel CSRF / XSRF headers and optional Idempotency-Key.
@@ -171,6 +173,10 @@ export async function apiRequest<T = unknown>(
                 : undefined;
 
         throw new ApiError(message, response.status, errors, payload);
+    }
+
+    if (method.toUpperCase() !== 'GET') {
+        router.flushAll();
     }
 
     return payload as T;

@@ -192,6 +192,23 @@ export function ProductFormDrawer({
         if (!file) {
             return;
         }
+        if (file.size > 4 * 1024 * 1024) {
+            setErrors((prev) => ({
+                ...prev,
+                image: 'La imagen no debe superar los 4 MB.',
+            }));
+            if (fileInputRef.current) {
+                fileInputRef.current.value = '';
+            }
+            return;
+        }
+        if (errors.image) {
+            setErrors((prev) => {
+                const next = { ...prev };
+                delete next.image;
+                return next;
+            });
+        }
         if (imagePreview && imagePreview.startsWith('blob:')) {
             URL.revokeObjectURL(imagePreview);
         }

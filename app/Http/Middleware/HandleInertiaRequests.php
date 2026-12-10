@@ -5,13 +5,20 @@ namespace App\Http\Middleware;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Collection;
+use Inertia\Inertia;
 use Inertia\Middleware;
+use Spatie\Permission\PermissionRegistrar;
 use Throwable;
 
 class HandleInertiaRequests extends Middleware
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
+
     /**
      * The root template that's loaded on the first page visit.
      *
@@ -34,19 +41,41 @@ class HandleInertiaRequests extends Middleware
     /**
      * Define the props that are shared by default.
      *
+     * Heavy props are wrapped in lazy closures so non-Inertia responses (POST/PUT/DELETE redirects,
+     * JSON API calls, file downloads) execute ZERO shared context or RBAC queries.
+     *
      * @see https://inertiajs.com/shared-data
      *
      * @return array<string, mixed>
      */
     public function share(Request $request): array
     {
-        $user = $request->user();
-        $businessModel = $this->resolveBusinessModel($request, $user);
-        $branchModel = $this->resolveBranchModel($request, $user, $businessModel);
-        $branches = $this->resolveBranchesPayload($businessModel);
+        /** @var array{business: array<string, mixed>, branch: array<string, mixed>, branches: list<array<string, mixed>>}|null $resolvedTenant */
+        $resolvedTenant = null;
 
-        $businessPayload = $this->formatBusiness($businessModel);
-        $branchPayload = $this->formatBranch($branchModel);
+        $tenant = function () use ($request, &$resolvedTenant): array {
+            if ($resolvedTenant !== null) {
+                return $resolvedTenant;
+            }
+
+            $user = $request->user();
+            $businessModel = $this->resolveBusinessModel($request, $user);
+            $activeBranches = $businessModel !== null
+                ? $this->contextCache->activeBranches((int) $businessModel->id)
+                : collect();
+            $branchModel = $this->resolveBranchModel($request, $user, $businessModel, $activeBranches);
+
+            $resolvedTenant = [
+                'business' => $this->formatBusiness($businessModel),
+                'branch' => $this->formatBranch($branchModel),
+                'branches' => $activeBranches
+                    ->map(fn (Branch $branch): array => $this->formatBranch($branch))
+                    ->values()
+                    ->all(),
+            ];
+
+            return $resolvedTenant;
+        };
 
         return [
             ...parent::share($request),
@@ -54,38 +83,46 @@ class HandleInertiaRequests extends Middleware
                 'name' => config('app.name', 'TechNiPos'),
                 'locale' => app()->getLocale(),
             ],
-            'auth' => [
-                'user' => $user ? [
-                    'id' => $user->id,
-                    'name' => $user->name,
-                    'email' => $user->email,
-                    'phone' => $user->getAttribute('phone'),
-                    'business_id' => $user->getAttribute('business_id'),
-                    'branch_id' => $user->getAttribute('branch_id'),
-                    'is_active' => (bool) ($user->getAttribute('is_active') ?? true),
-                    'appearance_preferences' => $user->getAttribute('appearance_preferences'),
-                ] : null,
-                'roles' => $this->resolveRoles($user),
-                'permissions' => $this->resolvePermissions($user),
-            ],
-            'business' => $businessPayload,
-            'branch' => $branchPayload,
-            'branches' => $branches,
-            'currency' => [
-                'code' => $businessPayload['currency_code'],
-                'symbol' => $businessPayload['currency_symbol'],
-                'secondary_code' => $businessPayload['secondary_currency_code'],
-                'exchange_rate' => $businessPayload['exchange_rate'],
-                'locale' => config('technipos.currency.locale', 'es-NI'),
-                'decimals' => (int) config('technipos.currency.decimals', 2),
-            ],
-            'appearance' => $this->resolveAppearance($request, $user),
-            'flash' => [
-                'success' => fn () => $request->session()->get('success'),
-                'error' => fn () => $request->session()->get('error'),
-                'warning' => fn () => $request->session()->get('warning'),
-                'info' => fn () => $request->session()->get('info'),
-            ],
+            'auth' => function () use ($request): array {
+                $user = $request->user();
+
+                return [
+                    'user' => $user ? [
+                        'id' => $user->id,
+                        'name' => $user->name,
+                        'email' => $user->email,
+                        'phone' => $user->getAttribute('phone'),
+                        'business_id' => $user->getAttribute('business_id'),
+                        'branch_id' => $user->getAttribute('branch_id'),
+                        'is_active' => (bool) ($user->getAttribute('is_active') ?? true),
+                        'appearance_preferences' => $user->getAttribute('appearance_preferences'),
+                    ] : null,
+                    'roles' => $this->resolveRoles($user),
+                    'permissions' => $this->resolvePermissions($user),
+                ];
+            },
+            'business' => fn (): array => $tenant()['business'],
+            'branch' => fn (): array => $tenant()['branch'],
+            'branches' => fn (): array => $tenant()['branches'],
+            'currency' => function () use ($tenant): array {
+                $businessPayload = $tenant()['business'];
+
+                return [
+                    'code' => $businessPayload['currency_code'],
+                    'symbol' => $businessPayload['currency_symbol'],
+                    'secondary_code' => $businessPayload['secondary_currency_code'],
+                    'exchange_rate' => $businessPayload['exchange_rate'],
+                    'locale' => config('technipos.currency.locale', 'es-NI'),
+                    'decimals' => (int) config('technipos.currency.decimals', 2),
+                ];
+            },
+            'appearance' => fn (): array => $this->resolveAppearance($request, $request->user()),
+            'flash' => Inertia::always(static fn (): array => [
+                'success' => $request->hasSession() ? $request->session()->get('success') : null,
+                'error' => $request->hasSession() ? $request->session()->get('error') : null,
+                'warning' => $request->hasSession() ? $request->session()->get('warning') : null,
+                'info' => $request->hasSession() ? $request->session()->get('info') : null,
+            ]),
         ];
     }
 
@@ -99,7 +136,9 @@ class HandleInertiaRequests extends Middleware
         }
 
         try {
-            return $user->getRoleNames()->values()->all();
+            $user->loadMissing('roles');
+
+            return $user->roles->pluck('name')->values()->all();
         } catch (Throwable) {
             return [];
         }
@@ -115,7 +154,34 @@ class HandleInertiaRequests extends Middleware
         }
 
         try {
-            return $user->getAllPermissions()->pluck('name')->values()->all();
+            $user->loadMissing('roles');
+
+            $roleIds = [];
+            foreach ($user->roles as $role) {
+                $roleIds[(int) $role->id] = true;
+            }
+
+            $permissionNames = [];
+
+            if ($roleIds !== []) {
+                $cachedPermissions = app(PermissionRegistrar::class)->getPermissions();
+                foreach ($cachedPermissions as $permission) {
+                    foreach ($permission->roles as $permRole) {
+                        if (isset($roleIds[(int) $permRole->id])) {
+                            $permissionNames[$permission->name] = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ($user->relationLoaded('permissions')) {
+                foreach ($user->permissions as $directPermission) {
+                    $permissionNames[$directPermission->name] = true;
+                }
+            }
+
+            return array_keys($permissionNames);
         } catch (Throwable) {
             return [];
         }
@@ -124,93 +190,81 @@ class HandleInertiaRequests extends Middleware
     protected function resolveBusinessModel(Request $request, mixed $user): ?Business
     {
         try {
-            if (! Schema::hasTable('businesses')) {
-                return null;
-            }
-
             if ($user instanceof User && $user->business_id !== null) {
-                $user->loadMissing('business');
-                if ($user->business instanceof Business) {
+                if ($user->relationLoaded('business') && $user->business instanceof Business) {
                     return $user->business;
+                }
+
+                $found = $this->contextCache->findBusiness((int) $user->business_id);
+                if ($found instanceof Business) {
+                    $user->setRelation('business', $found);
+
+                    return $found;
                 }
             }
 
-            $sessionBusinessId = $request->session()->get('active_business_id');
+            $sessionBusinessId = $request->hasSession()
+                ? $request->session()->get('active_business_id')
+                : null;
+
             if ($sessionBusinessId !== null) {
-                $found = Business::query()->find($sessionBusinessId);
+                $found = $this->contextCache->findBusiness((int) $sessionBusinessId);
                 if ($found instanceof Business) {
                     return $found;
                 }
             }
 
-            return Business::query()->where('is_active', true)->orderBy('id')->first();
-        } catch (Throwable) {
-            return null;
-        }
-    }
-
-    protected function resolveBranchModel(Request $request, mixed $user, ?Business $business): ?Branch
-    {
-        try {
-            if (! Schema::hasTable('branches')) {
-                return null;
-            }
-
-            $sessionBranchId = $request->session()->get('active_branch_id');
-            if ($sessionBranchId !== null) {
-                $query = Branch::query()->whereKey($sessionBranchId)->where('is_active', true);
-                if ($business !== null) {
-                    $query->where('business_id', $business->id);
-                }
-                $sessionBranch = $query->first();
-                if ($sessionBranch instanceof Branch) {
-                    return $sessionBranch;
-                }
-            }
-
-            if ($user instanceof User && $user->branch_id !== null) {
-                $user->loadMissing('branch');
-                if ($user->branch instanceof Branch) {
-                    return $user->branch;
-                }
-            }
-
-            if ($business !== null) {
-                return Branch::query()
-                    ->where('business_id', $business->id)
-                    ->where('is_active', true)
-                    ->orderByDesc('is_main')
-                    ->orderBy('id')
-                    ->first();
-            }
-
-            return null;
+            return $this->contextCache->findDefaultActiveBusiness();
         } catch (Throwable) {
             return null;
         }
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * @param  Collection<int, Branch>  $activeBranches
      */
-    protected function resolveBranchesPayload(?Business $business): array
-    {
-        if ($business === null) {
-            return [];
-        }
-
+    protected function resolveBranchModel(
+        Request $request,
+        mixed $user,
+        ?Business $business,
+        Collection $activeBranches
+    ): ?Branch {
         try {
-            return Branch::query()
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->orderByDesc('is_main')
-                ->orderBy('id')
-                ->get()
-                ->map(fn (Branch $branch): array => $this->formatBranch($branch))
-                ->values()
-                ->all();
+            $sessionBranchId = $request->hasSession()
+                ? $request->session()->get('active_branch_id')
+                : null;
+
+            if ($sessionBranchId !== null) {
+                $sessionBranch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $sessionBranchId
+                );
+
+                if ($sessionBranch instanceof Branch) {
+                    return $sessionBranch;
+                }
+            }
+
+            if ($user instanceof User && $user->branch_id !== null) {
+                $userBranch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $user->branch_id
+                );
+
+                if ($userBranch instanceof Branch) {
+                    return $userBranch;
+                }
+
+                if ($user->relationLoaded('branch') && $user->branch instanceof Branch) {
+                    return $user->branch;
+                }
+            }
+
+            if ($business !== null) {
+                return $activeBranches->first();
+            }
+
+            return null;
         } catch (Throwable) {
-            return [];
+            return null;
         }
     }
 

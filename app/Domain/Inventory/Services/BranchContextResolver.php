@@ -5,33 +5,44 @@ namespace App\Domain\Inventory\Services;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class BranchContextResolver
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
+
     public function resolveBusiness(Request $request): Business
     {
         $user = $request->user();
 
         if ($user instanceof User && $user->business_id !== null) {
-            $user->loadMissing('business');
-            if ($user->business instanceof Business) {
+            if ($user->relationLoaded('business') && $user->business instanceof Business) {
                 return $user->business;
+            }
+
+            $found = $this->contextCache->findBusiness((int) $user->business_id);
+            if ($found instanceof Business) {
+                $user->setRelation('business', $found);
+
+                return $found;
             }
         }
 
         if ($request->hasSession()) {
             $sessionBusinessId = $request->session()->get('active_business_id');
             if ($sessionBusinessId !== null) {
-                $business = Business::query()->find($sessionBusinessId);
+                $business = $this->contextCache->findBusiness((int) $sessionBusinessId);
                 if ($business instanceof Business) {
                     return $business;
                 }
             }
         }
 
-        $fallback = Business::query()->where('is_active', true)->orderBy('id')->first();
+        $fallback = $this->contextCache->findDefaultActiveBusiness();
         if ($fallback instanceof Business) {
             return $fallback;
         }
@@ -43,13 +54,12 @@ class BranchContextResolver
     {
         $business ??= $this->resolveBusiness($request);
         $user = $request->user();
+        $activeBranches = $this->contextCache->activeBranches((int) $business->id);
 
         if ($requestedBranchId !== null) {
-            $branch = Branch::query()
-                ->whereKey($requestedBranchId)
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->first();
+            $branch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === $requestedBranchId
+            );
 
             if ($branch instanceof Branch) {
                 return $branch;
@@ -61,11 +71,9 @@ class BranchContextResolver
         if ($request->hasSession()) {
             $sessionBranchId = $request->session()->get('active_branch_id');
             if ($sessionBranchId !== null) {
-                $sessionBranch = Branch::query()
-                    ->whereKey($sessionBranchId)
-                    ->where('business_id', $business->id)
-                    ->where('is_active', true)
-                    ->first();
+                $sessionBranch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $sessionBranchId
+                );
 
                 if ($sessionBranch instanceof Branch) {
                     return $sessionBranch;
@@ -74,23 +82,16 @@ class BranchContextResolver
         }
 
         if ($user instanceof User && $user->branch_id !== null) {
-            $userBranch = Branch::query()
-                ->whereKey($user->branch_id)
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->first();
+            $userBranch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === (int) $user->branch_id
+            );
 
             if ($userBranch instanceof Branch) {
                 return $userBranch;
             }
         }
 
-        $mainBranch = Branch::query()
-            ->where('business_id', $business->id)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->first();
+        $mainBranch = $activeBranches->first();
 
         if ($mainBranch instanceof Branch) {
             return $mainBranch;

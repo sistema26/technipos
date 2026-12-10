@@ -6,16 +6,20 @@ use App\Domain\Sales\Actions\CashSessionAction;
 use App\Domain\Sales\Services\SalesContextResolver;
 use App\Models\Branch;
 use App\Models\Business;
+use App\Models\CashMovement;
 use App\Models\CashSession;
 use App\Models\Category;
 use App\Models\Product;
 use App\Models\ProductUnit;
 use App\Models\Sale;
 use App\Models\StockBalance;
+use App\Models\Unit;
+use App\Models\User;
 use App\Support\Money;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
 
@@ -38,37 +42,78 @@ class PosController extends Controller
             ->orderBy('name')
             ->get(['id', 'business_id', 'parent_id', 'name', 'slug', 'description', 'is_active']);
 
-        $products = $this->queryPosProducts($business, $branch);
+        $products = $this->queryPosProducts(
+            $business,
+            $branch,
+            null,
+            null,
+            false,
+            $categories->keyBy('id'),
+        );
 
         $openCashSession = CashSession::query()
-            ->with([
-                'user:id,name',
-                'branch:id,code,name',
-                'movements' => fn ($q) => $q->with('user:id,name')->orderByDesc('created_at')->limit(20),
-            ])
             ->where('business_id', $business->id)
             ->where('branch_id', $branch->id)
             ->where('status', CashSession::STATUS_OPEN)
             ->orderByDesc('opened_at')
             ->first();
 
-        $cashSummary = $openCashSession instanceof CashSession
-            ? $this->cashSessionAction->calculateSummary($openCashSession)
-            : null;
+        $sessionMovements = collect();
+        $cashSummary = null;
+        if ($openCashSession instanceof CashSession) {
+            $sessionMovements = CashMovement::query()
+                ->where('cash_session_id', $openCashSession->id)
+                ->orderByDesc('created_at')
+                ->get();
 
-        $recentSales = Sale::query()
-            ->with([
-                'items',
-                'payments',
-                'user:id,name,email',
-                'branch:id,business_id,code,name,address,phone',
-            ])
+            $cashSummary = $this->cashSessionAction->calculateSummary($openCashSession, $sessionMovements);
+        }
+
+        $recentSaleModels = Sale::query()
+            ->with(['items', 'payments'])
             ->where('business_id', $business->id)
             ->where('branch_id', $branch->id)
             ->orderByDesc('sale_date')
             ->limit(5)
-            ->get()
-            ->map(fn (Sale $sale): array => $this->formatSaleSummary($sale))
+            ->get();
+
+        // Batch-load all users referenced by cash session, its recent movements, and recent sales in 1 query
+        $topMovements = $sessionMovements->take(20)->values();
+        $userIds = [];
+        if ($openCashSession instanceof CashSession && $openCashSession->user_id !== null) {
+            $userIds[(int) $openCashSession->user_id] = true;
+        }
+        foreach ($topMovements as $movement) {
+            if ($movement->user_id !== null) {
+                $userIds[(int) $movement->user_id] = true;
+            }
+        }
+        foreach ($recentSaleModels as $sale) {
+            if ($sale->user_id !== null) {
+                $userIds[(int) $sale->user_id] = true;
+            }
+        }
+
+        $usersById = $userIds !== []
+            ? User::query()->whereIn('id', array_keys($userIds))->get(['id', 'name', 'email'])->keyBy('id')
+            : collect();
+
+        if ($openCashSession instanceof CashSession) {
+            $openCashSession->setRelation('user', $usersById->get($openCashSession->user_id));
+            $openCashSession->setRelation('branch', $branch);
+            foreach ($topMovements as $movement) {
+                $movement->setRelation('user', $usersById->get($movement->user_id));
+            }
+            $openCashSession->setRelation('movements', $topMovements);
+        }
+
+        $recentSales = $recentSaleModels
+            ->map(function (Sale $sale) use ($usersById, $branch): array {
+                $sale->setRelation('user', $usersById->get($sale->user_id));
+                $sale->setRelation('branch', $branch);
+
+                return $this->formatSaleSummary($sale);
+            })
             ->values();
 
         return Inertia::render('Sales/Pos', [
@@ -107,6 +152,7 @@ class PosController extends Controller
     }
 
     /**
+     * @param  Collection<int, Category>|null  $preloadedCategories
      * @return list<array<string, mixed>>
      */
     private function queryPosProducts(
@@ -115,13 +161,18 @@ class PosController extends Controller
         ?string $search = null,
         ?int $categoryId = null,
         bool $inStockOnly = false,
+        ?Collection $preloadedCategories = null,
     ): array {
+        $eagerLoads = [
+            'productUnits' => fn ($q) => $q->where('is_sellable', true)->orderBy('conversion_factor'),
+        ];
+
+        if ($preloadedCategories === null) {
+            $eagerLoads[] = 'category:id,name,slug,parent_id';
+        }
+
         $query = Product::query()
-            ->with([
-                'category:id,name,slug,parent_id',
-                'baseUnit:id,name,abbreviation',
-                'productUnits' => fn ($q) => $q->where('is_sellable', true)->with('unit:id,name,abbreviation')->orderBy('conversion_factor'),
-            ])
+            ->with($eagerLoads)
             ->where('business_id', $business->id)
             ->where('is_active', true);
 
@@ -154,7 +205,17 @@ class PosController extends Controller
         }
 
         $products = $query->orderBy('name')->get();
+        if ($products->isEmpty()) {
+            return [];
+        }
+
         $productIds = $products->pluck('id')->all();
+
+        // Single query for all business units covers both base_unit and product_units.unit
+        $unitsById = Unit::query()
+            ->where('business_id', $business->id)
+            ->get(['id', 'name', 'abbreviation'])
+            ->keyBy('id');
 
         $balances = StockBalance::query()
             ->where('business_id', $business->id)
@@ -179,6 +240,14 @@ class PosController extends Controller
                 ? Money::normalize((string) $balance->average_cost, 4)
                 : Money::normalize((string) $product->purchase_cost, 4);
 
+            /** @var Category|null $categoryModel */
+            $categoryModel = $preloadedCategories !== null
+                ? ($product->category_id !== null ? $preloadedCategories->get($product->category_id) : null)
+                : $product->category;
+
+            /** @var Unit|null $baseUnitModel */
+            $baseUnitModel = $product->base_unit_id !== null ? $unitsById->get($product->base_unit_id) : null;
+
             $result[] = [
                 'id' => $product->id,
                 'business_id' => $product->business_id,
@@ -193,32 +262,37 @@ class PosController extends Controller
                 'base_unit_id' => $product->base_unit_id,
                 'image_path' => $product->image_path,
                 'is_active' => $product->is_active,
-                'category' => $product->category ? [
-                    'id' => $product->category->id,
-                    'name' => $product->category->name,
-                    'slug' => $product->category->slug,
-                    'parent_id' => $product->category->parent_id,
+                'category' => $categoryModel ? [
+                    'id' => $categoryModel->id,
+                    'name' => $categoryModel->name,
+                    'slug' => $categoryModel->slug,
+                    'parent_id' => $categoryModel->parent_id,
                 ] : null,
-                'base_unit' => $product->baseUnit ? [
-                    'id' => $product->baseUnit->id,
-                    'name' => $product->baseUnit->name,
-                    'abbreviation' => $product->baseUnit->abbreviation,
+                'base_unit' => $baseUnitModel ? [
+                    'id' => $baseUnitModel->id,
+                    'name' => $baseUnitModel->name,
+                    'abbreviation' => $baseUnitModel->abbreviation,
                 ] : null,
-                'product_units' => $product->productUnits->map(static fn (ProductUnit $pu): array => [
-                    'id' => $pu->id,
-                    'product_id' => $pu->product_id,
-                    'unit_id' => $pu->unit_id,
-                    'conversion_factor' => (string) $pu->conversion_factor,
-                    'barcode' => $pu->barcode,
-                    'sale_price' => $pu->sale_price !== null ? (string) $pu->sale_price : null,
-                    'is_sellable' => $pu->is_sellable,
-                    'is_purchasable' => $pu->is_purchasable,
-                    'unit' => $pu->unit ? [
-                        'id' => $pu->unit->id,
-                        'name' => $pu->unit->name,
-                        'abbreviation' => $pu->unit->abbreviation,
-                    ] : null,
-                ])->values()->all(),
+                'product_units' => $product->productUnits->map(static function (ProductUnit $pu) use ($unitsById): array {
+                    /** @var Unit|null $unitModel */
+                    $unitModel = $pu->unit_id !== null ? $unitsById->get($pu->unit_id) : null;
+
+                    return [
+                        'id' => $pu->id,
+                        'product_id' => $pu->product_id,
+                        'unit_id' => $pu->unit_id,
+                        'conversion_factor' => (string) $pu->conversion_factor,
+                        'barcode' => $pu->barcode,
+                        'sale_price' => $pu->sale_price !== null ? (string) $pu->sale_price : null,
+                        'is_sellable' => $pu->is_sellable,
+                        'is_purchasable' => $pu->is_purchasable,
+                        'unit' => $unitModel ? [
+                            'id' => $unitModel->id,
+                            'name' => $unitModel->name,
+                            'abbreviation' => $unitModel->abbreviation,
+                        ] : null,
+                    ];
+                })->values()->all(),
                 'stock_balance' => $balance instanceof StockBalance ? [
                     'id' => $balance->id,
                     'business_id' => $balance->business_id,

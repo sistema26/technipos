@@ -16,6 +16,7 @@ use App\Models\SaleItem;
 use App\Models\SalePayment;
 use App\Models\StockBalance;
 use App\Models\StockMovement;
+use App\Models\Unit;
 use App\Models\User;
 use App\Support\AuditLogger;
 use App\Support\Money;
@@ -45,15 +46,19 @@ final class CreateSaleAction
         Business $business,
         Branch $branch,
         array $payload,
+        bool $loadRelations = true,
     ): Sale {
         // Step 1: Validate user, active business/branch, and permissions (sales.create + sales.discount)
         $this->authorizeAndValidateContext($user, $business, $branch, $payload);
 
-        // Step 2: Check idempotency_key before opening a write transaction
+        // Step 2: Check idempotency_key before opening a write transaction (only when caller provided one)
+        $hasClientIdempotencyKey = trim((string) ($payload['idempotency_key'] ?? '')) !== '';
         $idempotencyKey = $this->resolveIdempotencyKey($payload);
-        $existingSale = $this->findExistingByIdempotencyKey($business->id, $idempotencyKey);
-        if ($existingSale instanceof Sale) {
-            return $this->loadSaleRelations($existingSale);
+        if ($hasClientIdempotencyKey) {
+            $existingSale = $this->findExistingByIdempotencyKey($business->id, $idempotencyKey);
+            if ($existingSale instanceof Sale) {
+                return $loadRelations ? $this->loadSaleRelations($existingSale) : $existingSale;
+            }
         }
 
         $rawItems = $payload['items'] ?? [];
@@ -80,12 +85,6 @@ final class CreateSaleAction
                 $rawItems,
                 $rawPayments,
             ): Sale {
-                // Re-check idempotency inside transaction for concurrent retry safety
-                $replay = $this->findExistingByIdempotencyKey($business->id, $idempotencyKey);
-                if ($replay instanceof Sale) {
-                    return $replay;
-                }
-
                 // Step 3: Sort items by product_id ascending to prevent deadlocks under concurrency
                 $sortedItems = array_values($rawItems);
                 usort($sortedItems, static function (array $a, array $b): int {
@@ -104,10 +103,15 @@ final class CreateSaleAction
 
                 /** @var \Illuminate\Support\Collection<int, Product> $products */
                 $products = Product::query()
-                    ->with(['baseUnit', 'productUnits.unit'])
+                    ->with(['productUnits'])
                     ->where('business_id', $business->id)
                     ->whereIn('id', $productIds)
                     ->get()
+                    ->keyBy('id');
+
+                $unitsById = Unit::query()
+                    ->where('business_id', $business->id)
+                    ->get(['id', 'name', 'abbreviation'])
                     ->keyBy('id');
 
                 // Verify every product belongs to business_id AND is_active === true
@@ -224,8 +228,8 @@ final class CreateSaleAction
                         : Money::normalize((string) $product->purchase_cost, 4);
 
                     $unitNameSnapshot = $productUnit instanceof ProductUnit
-                        ? ($productUnit->unit?->name ?? 'Presentación')
-                        : ($product->baseUnit?->name ?? 'Unidad');
+                        ? ($unitsById->get($productUnit->unit_id)?->name ?? 'Presentación')
+                        : ($unitsById->get($product->base_unit_id)?->name ?? 'Unidad');
 
                     $requestedBaseByProduct[$productId] = Money::add(
                         $requestedBaseByProduct[$productId] ?? '0.0000',
@@ -261,7 +265,7 @@ final class CreateSaleAction
                             : '0.0000';
 
                         if (Money::compare($available, $totalRequiredBase, 4) < 0) {
-                            $unitLabel = $product->baseUnit?->abbreviation ?? 'UND';
+                            $unitLabel = $unitsById->get($product->base_unit_id)?->abbreviation ?? 'UND';
                             throw ValidationException::withMessages([
                                 'items' => [
                                     "Stock insuficiente para «{$product->name}» (SKU {$product->sku}). Disponible: {$available} {$unitLabel}, solicitado: {$totalRequiredBase} {$unitLabel}.",
@@ -345,7 +349,7 @@ final class CreateSaleAction
                         'line_total' => $item['line_total'],
                     ]);
 
-                    $this->stockService->recordMovement(
+                    $movementResult = $this->stockService->recordMovement(
                         $business->id,
                         $branch->id,
                         $product->id,
@@ -360,7 +364,11 @@ final class CreateSaleAction
                         'Salida por venta POS '.$sale->sale_number,
                         (bool) $business->allow_negative_stock,
                         false,
+                        $stockBalances->get($product->id),
                     );
+
+                    // Keep in-memory locked balance updated if the same product appears on multiple lines
+                    $stockBalances->put($product->id, $movementResult['balance']);
                 }
 
                 // Step 9: Insert sale_payments and cash_movements when cash paid & cash session open
@@ -444,13 +452,13 @@ final class CreateSaleAction
             // Concurrent duplicate idempotency_key hit unique constraint: safely return original sale
             $existing = $this->findExistingByIdempotencyKey($business->id, $idempotencyKey);
             if ($existing instanceof Sale) {
-                return $this->loadSaleRelations($existing);
+                return $loadRelations ? $this->loadSaleRelations($existing) : $existing;
             }
 
             throw $exception;
         }
 
-        return $this->loadSaleRelations($sale);
+        return $loadRelations ? $this->loadSaleRelations($sale) : $sale;
     }
 
     /**

@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Support\AuditLogger;
 use App\Support\Money;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -256,6 +257,7 @@ final class CashSessionAction
     /**
      * Compute authoritative cash register figures using Money (bcmath).
      *
+     * @param  Collection<int, CashMovement>|null  $preloadedMovements
      * @return array{
      *   opening_amount: string,
      *   cash_sales_total: string,
@@ -267,7 +269,7 @@ final class CashSessionAction
      *   non_cash_sales_total: string
      * }
      */
-    public function calculateSummary(CashSession $session): array
+    public function calculateSummary(CashSession $session, ?Collection $preloadedMovements = null): array
     {
         $opening = Money::normalize((string) $session->opening_amount, 2);
         $cashSales = '0.00';
@@ -275,7 +277,7 @@ final class CashSessionAction
         $manualOut = '0.00';
         $refunds = '0.00';
 
-        $movements = CashMovement::query()
+        $movements = $preloadedMovements ?? CashMovement::query()
             ->where('cash_session_id', $session->id)
             ->get(['type', 'amount']);
 
@@ -294,20 +296,21 @@ final class CashSessionAction
         $totalOutflows = Money::add($manualOut, $refunds, 2);
         $expected = Money::sub($totalInflows, $totalOutflows, 2);
 
-        $confirmedSaleIds = Sale::query()
-            ->where('cash_session_id', $session->id)
-            ->where('status', '!=', Sale::STATUS_VOIDED)
-            ->pluck('id');
+        $salePaymentRows = DB::table('sales')
+            ->where('sales.cash_session_id', $session->id)
+            ->where('sales.status', '!=', Sale::STATUS_VOIDED)
+            ->leftJoin('sale_payments', function ($join): void {
+                $join->on('sale_payments.sale_id', '=', 'sales.id')
+                    ->where('sale_payments.method', '!=', SalePayment::METHOD_CASH);
+            })
+            ->get(['sales.id as sale_id', 'sale_payments.amount as non_cash_amount']);
 
+        $seenSaleIds = [];
         $nonCashTotal = '0.00';
-        if ($confirmedSaleIds->isNotEmpty()) {
-            $nonCashPayments = SalePayment::query()
-                ->whereIn('sale_id', $confirmedSaleIds)
-                ->where('method', '!=', SalePayment::METHOD_CASH)
-                ->pluck('amount');
-
-            foreach ($nonCashPayments as $amount) {
-                $nonCashTotal = Money::add($nonCashTotal, Money::normalize((string) $amount, 2), 2);
+        foreach ($salePaymentRows as $row) {
+            $seenSaleIds[(int) $row->sale_id] = true;
+            if ($row->non_cash_amount !== null) {
+                $nonCashTotal = Money::add($nonCashTotal, Money::normalize((string) $row->non_cash_amount, 2), 2);
             }
         }
 
@@ -318,7 +321,7 @@ final class CashSessionAction
             'manual_out_total' => $manualOut,
             'refunds_total' => $refunds,
             'expected_amount' => $expected,
-            'sales_count' => $confirmedSaleIds->count(),
+            'sales_count' => count($seenSaleIds),
             'non_cash_sales_total' => $nonCashTotal,
         ];
     }

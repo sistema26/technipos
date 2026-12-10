@@ -97,6 +97,7 @@ export default function InventoryIndex({
                 preserveState: true,
                 preserveScroll: true,
                 replace: true,
+                only: ['items', 'filters'],
             },
         );
     }, [debouncedSearch, categoryId, stockStatus, activeStatus]);
@@ -500,11 +501,13 @@ export default function InventoryIndex({
                 <Pagination paginated={items} />
             </div>
 
-            <AdjustStockDrawer
-                open={adjustDrawerOpen}
-                item={selectedItem}
-                onClose={() => setAdjustDrawerOpen(false)}
-            />
+            {adjustDrawerOpen && (
+                <AdjustStockDrawer
+                    open={adjustDrawerOpen}
+                    item={selectedItem}
+                    onClose={() => setAdjustDrawerOpen(false)}
+                />
+            )}
         </AppLayout>
     );
 }

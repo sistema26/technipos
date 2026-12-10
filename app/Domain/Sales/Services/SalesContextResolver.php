@@ -5,12 +5,16 @@ namespace App\Domain\Sales\Services;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 final class SalesContextResolver
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
     /**
      * Resolve the active business and branch for the authenticated user and request.
      *
@@ -54,23 +58,29 @@ final class SalesContextResolver
     public function resolveBusiness(Request $request, User $user): ?Business
     {
         if ($user->business_id !== null) {
-            $user->loadMissing('business');
-            if ($user->business instanceof Business) {
+            if ($user->relationLoaded('business') && $user->business instanceof Business) {
                 return $user->business;
+            }
+
+            $found = $this->contextCache->findBusiness((int) $user->business_id);
+            if ($found instanceof Business) {
+                $user->setRelation('business', $found);
+
+                return $found;
             }
         }
 
         if ($request->hasSession()) {
             $sessionBusinessId = $request->session()->get('active_business_id');
             if ($sessionBusinessId !== null) {
-                $found = Business::query()->find($sessionBusinessId);
+                $found = $this->contextCache->findBusiness((int) $sessionBusinessId);
                 if ($found instanceof Business) {
                     return $found;
                 }
             }
         }
 
-        return Business::query()->where('is_active', true)->orderBy('id')->first();
+        return $this->contextCache->findDefaultActiveBusiness();
     }
 
     public function resolveBranch(
@@ -79,6 +89,7 @@ final class SalesContextResolver
         Business $business,
         ?int $requestedBranchId = null,
     ): ?Branch {
+        $activeBranches = $this->contextCache->activeBranches((int) $business->id);
         $candidateIds = [];
 
         if ($requestedBranchId !== null) {
@@ -97,22 +108,15 @@ final class SalesContextResolver
         }
 
         foreach (array_unique($candidateIds) as $branchId) {
-            $branch = Branch::query()
-                ->whereKey($branchId)
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->first();
+            $branch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === (int) $branchId
+            );
 
             if ($branch instanceof Branch) {
                 return $branch;
             }
         }
 
-        return Branch::query()
-            ->where('business_id', $business->id)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->first();
+        return $activeBranches->first();
     }
 }

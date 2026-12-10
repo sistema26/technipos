@@ -94,6 +94,8 @@ export function Pagination<T = unknown>({
                     ) : prev_page_url ? (
                         <Link
                             href={prev_page_url}
+                            prefetch="hover"
+                            cacheFor="30s"
                             preserveScroll={preserveScroll}
                             preserveState={preserveState}
                             aria-label="Página anterior"
@@ -156,6 +158,8 @@ export function Pagination<T = unknown>({
                                 <Link
                                     key={entry}
                                     href={pageUrl}
+                                    prefetch="hover"
+                                    cacheFor="30s"
                                     preserveScroll={preserveScroll}
                                     preserveState={preserveState}
                                     className={cn(
@@ -201,6 +205,8 @@ export function Pagination<T = unknown>({
                     ) : next_page_url ? (
                         <Link
                             href={next_page_url}
+                            prefetch="hover"
+                            cacheFor="30s"
                             preserveScroll={preserveScroll}
                             preserveState={preserveState}
                             aria-label="Página siguiente"

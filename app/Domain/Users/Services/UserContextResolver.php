@@ -5,19 +5,31 @@ namespace App\Domain\Users\Services;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Http\Request;
 
 class UserContextResolver
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
+
     public function resolveBusiness(User $user): ?Business
     {
         if ($user->business_id === null) {
             return null;
         }
 
-        $user->loadMissing('business');
+        if ($user->relationLoaded('business') && $user->business instanceof Business) {
+            return $user->business;
+        }
 
-        return $user->business;
+        $business = $this->contextCache->findBusiness((int) $user->business_id);
+        if ($business instanceof Business) {
+            $user->setRelation('business', $business);
+        }
+
+        return $business;
     }
 
     public function resolveActiveBranch(Request $request, User $user, ?Business $business = null): ?Branch
@@ -28,14 +40,14 @@ class UserContextResolver
             return null;
         }
 
+        $activeBranches = $this->contextCache->activeBranches((int) $business->id);
+
         if ($request->hasSession()) {
             $sessionBranchId = $request->session()->get('active_branch_id');
             if ($sessionBranchId !== null) {
-                $sessionBranch = Branch::query()
-                    ->whereKey($sessionBranchId)
-                    ->where('business_id', $business->id)
-                    ->where('is_active', true)
-                    ->first();
+                $sessionBranch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $sessionBranchId
+                );
 
                 if ($sessionBranch instanceof Branch) {
                     return $sessionBranch;
@@ -44,23 +56,16 @@ class UserContextResolver
         }
 
         if ($user->branch_id !== null) {
-            $userBranch = Branch::query()
-                ->whereKey($user->branch_id)
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->first();
+            $userBranch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === (int) $user->branch_id
+            );
 
             if ($userBranch instanceof Branch) {
                 return $userBranch;
             }
         }
 
-        return Branch::query()
-            ->where('business_id', $business->id)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->first();
+        return $activeBranches->first();
     }
 
     /**

@@ -72,18 +72,22 @@ RUN apk add --no-cache \
     && apk del --no-network .build-deps \
     && rm -rf /var/cache/apk/*
 
-# Production PHP & OPcache configuration
+# Production PHP & OPcache configuration (tuned for 512MB / 0.1 vCPU container)
 RUN { \
         echo 'expose_php = Off'; \
-        echo 'memory_limit = 256M'; \
+        echo 'memory_limit = 192M'; \
         echo 'upload_max_filesize = 16M'; \
         echo 'post_max_size = 16M'; \
         echo 'max_execution_time = 60'; \
+        echo 'realpath_cache_size = 4096K'; \
+        echo 'realpath_cache_ttl = 600'; \
         echo 'opcache.enable = 1'; \
-        echo 'opcache.memory_consumption = 128'; \
+        echo 'opcache.memory_consumption = 96'; \
         echo 'opcache.interned_strings_buffer = 16'; \
-        echo 'opcache.max_accelerated_files = 10000'; \
+        echo 'opcache.max_accelerated_files = 20000'; \
         echo 'opcache.validate_timestamps = 0'; \
+        echo 'opcache.enable_file_override = 1'; \
+        echo 'opcache.save_comments = 1'; \
     } > /usr/local/etc/php/conf.d/zz-technipos.ini
 
 # Create non-root UID 1000 user required by Hugging Face Spaces
@@ -138,6 +142,8 @@ RUN php artisan package:discover --ansi
 ENV APP_ENV=production \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
+    BCRYPT_ROUNDS=10 \
+    PERMISSION_CACHE_STORE=file \
     PORT=10000 \
     HOME=/home/appuser
 

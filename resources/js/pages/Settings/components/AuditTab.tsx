@@ -83,6 +83,7 @@ export function AuditTab({ auditLogs, filters, filterOptions }: AuditTabProps) {
             preserveScroll: true,
             preserveState: true,
             replace: true,
+            only: ['auditLogs', 'auditFilters'],
         });
     };
 
@@ -101,7 +102,12 @@ export function AuditTab({ auditLogs, filters, filterOptions }: AuditTabProps) {
         router.get(
             '/settings',
             { tab: 'audit' },
-            { preserveScroll: true, preserveState: true, replace: true },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                replace: true,
+                only: ['auditLogs', 'auditFilters'],
+            },
         );
     };
 
@@ -351,14 +357,15 @@ export function AuditTab({ auditLogs, filters, filterOptions }: AuditTabProps) {
             )}
 
             {/* Diff Inspector Drawer */}
-            <Drawer
-                open={Boolean(inspectingLog)}
-                onClose={() => setInspectingLog(null)}
-                side="right"
-                size="lg"
-                title={inspectingLog ? `Evento #${inspectingLog.id}` : 'Detalle de auditoría'}
-                description={inspectingLog ? inspectingLog.action : undefined}
-            >
+            {inspectingLog && (
+                <Drawer
+                    open
+                    onClose={() => setInspectingLog(null)}
+                    side="right"
+                    size="lg"
+                    title={`Evento #${inspectingLog.id}`}
+                    description={inspectingLog.action}
+                >
                 {inspectingLog && (
                     <div className="space-y-5">
                         <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-surface-subtle p-3.5 text-xs sm:grid-cols-2">
@@ -461,6 +468,7 @@ export function AuditTab({ auditLogs, filters, filterOptions }: AuditTabProps) {
                     </div>
                 )}
             </Drawer>
+            )}
         </div>
     );
 }

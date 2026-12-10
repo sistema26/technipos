@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { router } from '@inertiajs/react';
+import { lazy, Suspense, useMemo } from 'react';
+import { Link } from '@inertiajs/react';
 import {
     Building2,
     FileClock,
@@ -12,28 +12,86 @@ import type { LucideIcon } from 'lucide-react';
 import { AppLayout } from '@/layouts';
 import { Badge, PageHeader } from '@/components';
 import { cn } from '@/services/cn';
-import { AppearanceTab } from './components/AppearanceTab';
-import { AuditTab } from './components/AuditTab';
-import { BranchesTab } from './components/BranchesTab';
-import { BusinessTab } from './components/BusinessTab';
-import { RolesTab } from './components/RolesTab';
-import { UsersTab } from './components/UsersTab';
 import type { SettingsPageProps, SettingsTab } from './types';
+
+const AppearanceTab = lazy(() =>
+    import('./components/AppearanceTab').then((m) => ({ default: m.AppearanceTab })),
+);
+const AuditTab = lazy(() =>
+    import('./components/AuditTab').then((m) => ({ default: m.AuditTab })),
+);
+const BranchesTab = lazy(() =>
+    import('./components/BranchesTab').then((m) => ({ default: m.BranchesTab })),
+);
+const BusinessTab = lazy(() =>
+    import('./components/BusinessTab').then((m) => ({ default: m.BusinessTab })),
+);
+const RolesTab = lazy(() =>
+    import('./components/RolesTab').then((m) => ({ default: m.RolesTab })),
+);
+const UsersTab = lazy(() =>
+    import('./components/UsersTab').then((m) => ({ default: m.UsersTab })),
+);
 
 interface TabDefinition {
     id: SettingsTab;
     label: string;
     icon: LucideIcon;
+    onlyProps: string[];
 }
 
 const ALL_TABS: TabDefinition[] = [
-    { id: 'business', label: 'Negocio y Moneda', icon: Building2 },
-    { id: 'branches', label: 'Sucursales', icon: Store },
-    { id: 'users', label: 'Usuarios', icon: Users },
-    { id: 'roles', label: 'Roles y Permisos', icon: ShieldCheck },
-    { id: 'appearance', label: 'Apariencia', icon: Palette },
-    { id: 'audit', label: 'Auditoría', icon: FileClock },
+    {
+        id: 'business',
+        label: 'Negocio y Moneda',
+        icon: Building2,
+        onlyProps: ['activeTab', 'businessSettings'],
+    },
+    {
+        id: 'branches',
+        label: 'Sucursales',
+        icon: Store,
+        onlyProps: ['activeTab', 'branches'],
+    },
+    {
+        id: 'users',
+        label: 'Usuarios',
+        icon: Users,
+        onlyProps: ['activeTab', 'users', 'branches', 'roles'],
+    },
+    {
+        id: 'roles',
+        label: 'Roles y Permisos',
+        icon: ShieldCheck,
+        onlyProps: ['activeTab', 'roles', 'permissionGroups'],
+    },
+    {
+        id: 'appearance',
+        label: 'Apariencia',
+        icon: Palette,
+        onlyProps: ['activeTab', 'userAppearance'],
+    },
+    {
+        id: 'audit',
+        label: 'Auditoría',
+        icon: FileClock,
+        onlyProps: ['activeTab', 'auditLogs', 'auditFilters', 'auditFilterOptions'],
+    },
 ];
+
+function TabLoadingSkeleton() {
+    return (
+        <div className="space-y-4 py-2 animate-pulse">
+            <div className="h-5 w-48 rounded bg-surface-subtle" />
+            <div className="h-3 w-80 max-w-full rounded bg-surface-subtle" />
+            <div className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
+                <div className="h-12 rounded-lg bg-surface-subtle" />
+                <div className="h-12 rounded-lg bg-surface-subtle" />
+            </div>
+            <div className="h-40 rounded-lg bg-surface-subtle" />
+        </div>
+    );
+}
 
 export default function SettingsIndex({
     auth,
@@ -55,21 +113,6 @@ export default function SettingsIndex({
         () => ALL_TABS.filter((tab) => allowedTabs.includes(tab.id)),
         [allowedTabs],
     );
-
-    const handleTabChange = (nextTab: SettingsTab) => {
-        if (nextTab === activeTab) {
-            return;
-        }
-        router.get(
-            '/settings',
-            { tab: nextTab },
-            {
-                preserveScroll: true,
-                preserveState: true,
-                replace: true,
-            },
-        );
-    };
 
     return (
         <AppLayout title="Configuración — TechNiPos">
@@ -103,12 +146,17 @@ export default function SettingsIndex({
                             const Icon = tab.icon;
                             const isActive = tab.id === activeTab;
                             return (
-                                <button
+                                <Link
                                     key={tab.id}
-                                    type="button"
+                                    href={`/settings?tab=${tab.id}`}
+                                    prefetch="hover"
+                                    cacheFor="30s"
+                                    preserveScroll
+                                    preserveState
+                                    replace
+                                    only={tab.onlyProps}
                                     role="tab"
                                     aria-selected={isActive}
-                                    onClick={() => handleTabChange(tab.id)}
                                     className={cn(
                                         'inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap',
                                         isActive
@@ -118,7 +166,7 @@ export default function SettingsIndex({
                                 >
                                     <Icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                                     <span>{tab.label}</span>
-                                </button>
+                                </Link>
                             );
                         })}
                     </nav>
@@ -126,47 +174,49 @@ export default function SettingsIndex({
 
                 {/* Active Tab Content Surface */}
                 <section className="rounded-lg border border-border bg-surface p-5 sm:p-6">
-                    {activeTab === 'business' && (
-                        <BusinessTab business={businessSettings} serverErrors={errors} />
-                    )}
+                    <Suspense fallback={<TabLoadingSkeleton />}>
+                        {activeTab === 'business' && (
+                            <BusinessTab business={businessSettings} serverErrors={errors} />
+                        )}
 
-                    {activeTab === 'branches' && (
-                        <BranchesTab
-                            branches={branches}
-                            activeBranchId={branch?.id ?? null}
-                            serverErrors={errors}
-                        />
-                    )}
+                        {activeTab === 'branches' && (
+                            <BranchesTab
+                                branches={branches}
+                                activeBranchId={branch?.id ?? null}
+                                serverErrors={errors}
+                            />
+                        )}
 
-                    {activeTab === 'users' && (
-                        <UsersTab
-                            users={users}
-                            branches={branches}
-                            roles={roles}
-                            currentUserId={auth?.user?.id ?? null}
-                            serverErrors={errors}
-                        />
-                    )}
+                        {activeTab === 'users' && (
+                            <UsersTab
+                                users={users}
+                                branches={branches}
+                                roles={roles}
+                                currentUserId={auth?.user?.id ?? null}
+                                serverErrors={errors}
+                            />
+                        )}
 
-                    {activeTab === 'roles' && (
-                        <RolesTab
-                            roles={roles}
-                            permissionGroups={permissionGroups}
-                            serverErrors={errors}
-                        />
-                    )}
+                        {activeTab === 'roles' && (
+                            <RolesTab
+                                roles={roles}
+                                permissionGroups={permissionGroups}
+                                serverErrors={errors}
+                            />
+                        )}
 
-                    {activeTab === 'appearance' && (
-                        <AppearanceTab persistedAppearance={userAppearance} />
-                    )}
+                        {activeTab === 'appearance' && (
+                            <AppearanceTab persistedAppearance={userAppearance} />
+                        )}
 
-                    {activeTab === 'audit' && (
-                        <AuditTab
-                            auditLogs={auditLogs}
-                            filters={auditFilters}
-                            filterOptions={auditFilterOptions}
-                        />
-                    )}
+                        {activeTab === 'audit' && (
+                            <AuditTab
+                                auditLogs={auditLogs}
+                                filters={auditFilters}
+                                filterOptions={auditFilterOptions}
+                            />
+                        )}
+                    </Suspense>
                 </section>
             </div>
         </AppLayout>

@@ -5,11 +5,16 @@ namespace App\Domain\Purchases\Services;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Http\Request;
 use RuntimeException;
 
 final class TenantContextResolver
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
+
     public function resolveBusinessId(Request $request): int
     {
         $user = $request->user();
@@ -21,79 +26,66 @@ final class TenantContextResolver
         if ($request->hasSession()) {
             $sessionBusinessId = $request->session()->get('active_business_id');
             if ($sessionBusinessId !== null) {
-                $exists = Business::query()->whereKey((int) $sessionBusinessId)->exists();
-                if ($exists) {
+                if ($this->contextCache->findBusiness((int) $sessionBusinessId) instanceof Business) {
                     return (int) $sessionBusinessId;
                 }
             }
         }
 
-        $fallbackId = Business::query()
-            ->where('is_active', true)
-            ->orderBy('id')
-            ->value('id');
+        $fallbackId = $this->contextCache->resolveDefaultActiveBusinessId();
 
         if ($fallbackId === null) {
             throw new RuntimeException('No se pudo resolver el negocio activo para la operación.');
         }
 
-        return (int) $fallbackId;
+        return $fallbackId;
     }
 
     public function resolveBranchId(Request $request, int $businessId, ?int $requestedBranchId = null): int
     {
-        if ($requestedBranchId !== null) {
-            $branchId = Branch::query()
-                ->whereKey($requestedBranchId)
-                ->where('business_id', $businessId)
-                ->where('is_active', true)
-                ->value('id');
+        $activeBranches = $this->contextCache->activeBranches($businessId);
 
-            if ($branchId !== null) {
-                return (int) $branchId;
+        if ($requestedBranchId !== null) {
+            $branch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === $requestedBranchId
+            );
+
+            if ($branch instanceof Branch) {
+                return (int) $branch->id;
             }
         }
 
         if ($request->hasSession()) {
             $sessionBranchId = $request->session()->get('active_branch_id');
             if ($sessionBranchId !== null) {
-                $branchId = Branch::query()
-                    ->whereKey((int) $sessionBranchId)
-                    ->where('business_id', $businessId)
-                    ->where('is_active', true)
-                    ->value('id');
+                $branch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $sessionBranchId
+                );
 
-                if ($branchId !== null) {
-                    return (int) $branchId;
+                if ($branch instanceof Branch) {
+                    return (int) $branch->id;
                 }
             }
         }
 
         $user = $request->user();
         if ($user instanceof User && $user->branch_id !== null) {
-            $branchId = Branch::query()
-                ->whereKey((int) $user->branch_id)
-                ->where('business_id', $businessId)
-                ->where('is_active', true)
-                ->value('id');
+            $branch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === (int) $user->branch_id
+            );
 
-            if ($branchId !== null) {
-                return (int) $branchId;
+            if ($branch instanceof Branch) {
+                return (int) $branch->id;
             }
         }
 
-        $mainBranchId = Branch::query()
-            ->where('business_id', $businessId)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->value('id');
+        $mainBranch = $activeBranches->first();
 
-        if ($mainBranchId === null) {
+        if (! $mainBranch instanceof Branch) {
             throw new RuntimeException('No se encontró una sucursal activa para el negocio.');
         }
 
-        return (int) $mainBranchId;
+        return (int) $mainBranch->id;
     }
 
     public function isApiRequest(Request $request): bool

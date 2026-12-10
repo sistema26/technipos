@@ -5,10 +5,14 @@ namespace App\Domain\Reports\Services;
 use App\Models\Branch;
 use App\Models\Business;
 use App\Models\User;
+use App\Support\TenantContextCache;
 use Illuminate\Http\Request;
 
 class ReportScopeResolver
 {
+    public function __construct(
+        private readonly TenantContextCache $contextCache,
+    ) {}
     /**
      * Resolve the active business and branch scope for web (Inertia) or stateless API requests.
      * Supports `branch_id=all` (returning null branch_id) while always enforcing `business_id`.
@@ -39,12 +43,7 @@ class ReportScopeResolver
      */
     public function activeBranches(Business $business): array
     {
-        return Branch::query()
-            ->where('business_id', $business->id)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->get(['id', 'code', 'name', 'is_main'])
+        return $this->contextCache->activeBranches((int) $business->id)
             ->map(fn (Branch $b): array => [
                 'id' => $b->id,
                 'code' => $b->code,
@@ -58,30 +57,35 @@ class ReportScopeResolver
     private function resolveBusiness(Request $request, mixed $user): ?Business
     {
         if ($user instanceof User && $user->business_id !== null) {
-            $user->loadMissing('business');
-            if ($user->business instanceof Business) {
+            if ($user->relationLoaded('business') && $user->business instanceof Business) {
                 return $user->business;
+            }
+
+            $found = $this->contextCache->findBusiness((int) $user->business_id);
+            if ($found instanceof Business) {
+                $user->setRelation('business', $found);
+
+                return $found;
             }
         }
 
         if ($request->hasSession()) {
             $sessionBusinessId = $request->session()->get('active_business_id');
             if (is_numeric($sessionBusinessId)) {
-                $found = Business::query()->find((int) $sessionBusinessId);
+                $found = $this->contextCache->findBusiness((int) $sessionBusinessId);
                 if ($found instanceof Business) {
                     return $found;
                 }
             }
         }
 
-        return Business::query()
-            ->where('is_active', true)
-            ->orderBy('id')
-            ->first();
+        return $this->contextCache->findDefaultActiveBusiness();
     }
 
     private function resolveBranch(Request $request, mixed $user, Business $business): ?Branch
     {
+        $activeBranches = $this->contextCache->activeBranches((int) $business->id);
+
         if ($request->query->has('branch_id')) {
             $raw = trim((string) $request->query('branch_id', ''));
 
@@ -90,11 +94,9 @@ class ReportScopeResolver
             }
 
             if (ctype_digit($raw)) {
-                $requested = Branch::query()
-                    ->whereKey((int) $raw)
-                    ->where('business_id', $business->id)
-                    ->where('is_active', true)
-                    ->first();
+                $requested = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $raw
+                );
 
                 if ($requested instanceof Branch) {
                     return $requested;
@@ -105,11 +107,9 @@ class ReportScopeResolver
         if ($request->hasSession()) {
             $sessionBranchId = $request->session()->get('active_branch_id');
             if (is_numeric($sessionBranchId)) {
-                $sessionBranch = Branch::query()
-                    ->whereKey((int) $sessionBranchId)
-                    ->where('business_id', $business->id)
-                    ->where('is_active', true)
-                    ->first();
+                $sessionBranch = $activeBranches->first(
+                    static fn (Branch $b): bool => (int) $b->id === (int) $sessionBranchId
+                );
                 if ($sessionBranch instanceof Branch) {
                     return $sessionBranch;
                 }
@@ -117,21 +117,14 @@ class ReportScopeResolver
         }
 
         if ($user instanceof User && $user->branch_id !== null) {
-            $userBranch = Branch::query()
-                ->whereKey($user->branch_id)
-                ->where('business_id', $business->id)
-                ->where('is_active', true)
-                ->first();
+            $userBranch = $activeBranches->first(
+                static fn (Branch $b): bool => (int) $b->id === (int) $user->branch_id
+            );
             if ($userBranch instanceof Branch) {
                 return $userBranch;
             }
         }
 
-        return Branch::query()
-            ->where('business_id', $business->id)
-            ->where('is_active', true)
-            ->orderByDesc('is_main')
-            ->orderBy('id')
-            ->first();
+        return $activeBranches->first();
     }
 }

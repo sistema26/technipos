@@ -17,6 +17,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response as InertiaResponse;
@@ -40,15 +41,49 @@ class ProductController extends Controller
         $categoryId = $request->filled('category_id') ? (int) $request->input('category_id') : null;
         $status = (string) $request->input('status', 'all');
         $perPage = max(5, min(100, (int) $request->input('per_page', 15)));
+        $wantsJson = $this->wantsJsonResponse($request);
+
+        $categoriesCollection = null;
+        $categoriesById = null;
+        $unitsCollection = null;
+        $unitsById = null;
+
+        if (! $wantsJson) {
+            // Load full business categories & units ONCE and reuse them both for filter dropdowns and product serialization
+            $categoriesCollection = Category::query()
+                ->where('business_id', $business->id)
+                ->withCount(['products', 'children'])
+                ->orderByRaw('CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END')
+                ->orderBy('name')
+                ->get();
+
+            $categoriesById = $categoriesCollection->keyBy('id');
+            foreach ($categoriesCollection as $cat) {
+                $cat->setRelation('parent', $cat->parent_id !== null ? $categoriesById->get($cat->parent_id) : null);
+            }
+
+            $unitsCollection = Unit::query()
+                ->where('business_id', $business->id)
+                ->withCount(['baseProducts', 'productUnits'])
+                ->orderBy('name')
+                ->get();
+
+            $unitsById = $unitsCollection->keyBy('id');
+        }
 
         $query = Product::query()
             ->where('business_id', $business->id)
-            ->with([
-                'category.parent',
-                'baseUnit',
-                'productUnits.unit',
-                'stockBalances' => fn ($q) => $q->where('branch_id', $branch->id),
-            ]);
+            ->with($wantsJson
+                ? [
+                    'category.parent',
+                    'baseUnit',
+                    'productUnits.unit',
+                    'stockBalances' => fn ($q) => $q->where('branch_id', $branch->id),
+                ]
+                : [
+                    'productUnits',
+                    'stockBalances' => fn ($q) => $q->where('branch_id', $branch->id),
+                ]);
 
         if ($search !== '') {
             $needle = '%'.mb_strtolower($search).'%';
@@ -63,11 +98,16 @@ class ProductController extends Controller
         }
 
         if ($categoryId !== null) {
-            $childIds = Category::query()
-                ->where('business_id', $business->id)
-                ->where('parent_id', $categoryId)
-                ->pluck('id')
-                ->all();
+            $childIds = $categoriesCollection !== null
+                ? $categoriesCollection
+                    ->where('parent_id', $categoryId)
+                    ->pluck('id')
+                    ->all()
+                : Category::query()
+                    ->where('business_id', $business->id)
+                    ->where('parent_id', $categoryId)
+                    ->pluck('id')
+                    ->all();
             $query->whereIn('category_id', array_merge([$categoryId], $childIds));
         }
 
@@ -82,19 +122,25 @@ class ProductController extends Controller
             ->orderBy('name')
             ->paginate($perPage)
             ->withQueryString()
-            ->through(fn (Product $product): array => $this->serializer->serialize($product));
+            ->through(function (Product $product) use ($categoriesById, $unitsById): array {
+                if ($categoriesById !== null) {
+                    $product->setRelation('category', $product->category_id !== null ? $categoriesById->get($product->category_id) : null);
+                }
+                if ($unitsById !== null) {
+                    $product->setRelation('baseUnit', $product->base_unit_id !== null ? $unitsById->get($product->base_unit_id) : null);
+                    foreach ($product->productUnits as $pu) {
+                        $pu->setRelation('unit', $pu->unit_id !== null ? $unitsById->get($pu->unit_id) : null);
+                    }
+                }
 
-        if ($this->wantsJsonResponse($request)) {
+                return $this->serializer->serialize($product);
+            });
+
+        if ($wantsJson) {
             return response()->json($paginated);
         }
 
-        $categories = Category::query()
-            ->where('business_id', $business->id)
-            ->with('parent')
-            ->withCount(['products', 'children'])
-            ->orderByRaw('CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END')
-            ->orderBy('name')
-            ->get()
+        $categories = $categoriesCollection
             ->map(static fn (Category $cat): array => [
                 'id' => $cat->id,
                 'business_id' => $cat->business_id,
@@ -118,11 +164,7 @@ class ProductController extends Controller
             ->values()
             ->all();
 
-        $units = Unit::query()
-            ->where('business_id', $business->id)
-            ->withCount(['baseProducts', 'productUnits'])
-            ->orderBy('name')
-            ->get()
+        $units = $unitsCollection
             ->map(static fn (Unit $unit): array => [
                 'id' => $unit->id,
                 'business_id' => $unit->business_id,
@@ -135,12 +177,17 @@ class ProductController extends Controller
             ->values()
             ->all();
 
-        $totalProducts = Product::query()->where('business_id', $business->id)->count();
-        $activeProducts = Product::query()->where('business_id', $business->id)->where('is_active', true)->count();
-        $withPresentations = Product::query()
+        // Single aggregate query replaces 3 separate COUNT(*) round-trips
+        $summaryRow = DB::table('products')
             ->where('business_id', $business->id)
-            ->has('productUnits')
-            ->count();
+            ->selectRaw('COUNT(*) as total_count')
+            ->selectRaw('COALESCE(SUM(CASE WHEN is_active THEN 1 ELSE 0 END), 0) as active_count')
+            ->selectRaw('COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM product_units WHERE product_units.product_id = products.id) THEN 1 ELSE 0 END), 0) as with_presentations_count')
+            ->first();
+
+        $totalProducts = (int) ($summaryRow->total_count ?? 0);
+        $activeProducts = (int) ($summaryRow->active_count ?? 0);
+        $withPresentations = (int) ($summaryRow->with_presentations_count ?? 0);
 
         return Inertia::render('Products/Index', [
             'products' => $paginated,
@@ -184,6 +231,7 @@ class ProductController extends Controller
         $branch = $this->contextResolver->resolveBranch($request, $business);
         /** @var User $user */
         $user = $request->user();
+        $wantsJson = $this->wantsJsonResponse($request);
 
         $product = $this->upsertProductAction->execute(
             business: $business,
@@ -192,12 +240,13 @@ class ProductController extends Controller
             data: $request->validated(),
             product: null,
             image: $request->file('image'),
-            removeImage: false
+            removeImage: false,
+            loadRelations: $wantsJson
         );
 
-        $product->load(['stockBalances' => fn ($q) => $q->where('branch_id', $branch->id)]);
+        if ($wantsJson) {
+            $product->load(['stockBalances' => fn ($q) => $q->where('branch_id', $branch->id)]);
 
-        if ($this->wantsJsonResponse($request)) {
             return response()->json([
                 'message' => 'Producto creado correctamente.',
                 'data' => $this->serializer->serialize($product),
@@ -217,6 +266,7 @@ class ProductController extends Controller
         $branch = $this->contextResolver->resolveBranch($request, $business);
         /** @var User $user */
         $user = $request->user();
+        $wantsJson = $this->wantsJsonResponse($request);
 
         try {
             $updated = $this->upsertProductAction->execute(
@@ -226,10 +276,11 @@ class ProductController extends Controller
                 data: $request->validated(),
                 product: $product,
                 image: $request->file('image'),
-                removeImage: (bool) $request->boolean('remove_image')
+                removeImage: (bool) $request->boolean('remove_image'),
+                loadRelations: $wantsJson
             );
         } catch (AuthorizationException $e) {
-            if ($this->wantsJsonResponse($request)) {
+            if ($wantsJson) {
                 return response()->json(['message' => $e->getMessage()], 403);
             }
 
@@ -238,9 +289,9 @@ class ProductController extends Controller
             ]);
         }
 
-        $updated->load(['stockBalances' => fn ($q) => $q->where('branch_id', $branch->id)]);
+        if ($wantsJson) {
+            $updated->load(['stockBalances' => fn ($q) => $q->where('branch_id', $branch->id)]);
 
-        if ($this->wantsJsonResponse($request)) {
             return response()->json([
                 'message' => 'Producto actualizado correctamente.',
                 'data' => $this->serializer->serialize($updated),

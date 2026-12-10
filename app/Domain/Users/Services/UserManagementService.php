@@ -19,12 +19,12 @@ class UserManagementService
     public function create(Business $business, array $data, User $actor): User
     {
         return DB::transaction(function () use ($business, $data, $actor): User {
-            $branchId = $this->validateBranchForBusiness($business, $data['branch_id'] ?? null);
+            $branch = $this->validateBranchForBusiness($business, $data['branch_id'] ?? null);
             $role = $this->resolveRole((string) $data['role']);
 
             $user = User::query()->create([
                 'business_id' => $business->id,
-                'branch_id' => $branchId,
+                'branch_id' => $branch?->id,
                 'name' => trim((string) $data['name']),
                 'email' => strtolower(trim((string) $data['email'])),
                 'phone' => $this->nullableTrim($data['phone'] ?? null),
@@ -40,7 +40,8 @@ class UserManagementService
             ]);
 
             $user->syncRoles([$role]);
-            $user->load(['roles:id,name', 'branch:id,code,name']);
+            $user->setRelation('roles', collect([$role]));
+            $user->setRelation('branch', $branch);
 
             AuditLogger::record(
                 action: 'user.created',
@@ -64,7 +65,8 @@ class UserManagementService
             $oldSnapshot = $this->snapshot($target);
 
             $business = Business::query()->findOrFail($target->business_id);
-            $branchId = $this->validateBranchForBusiness($business, $data['branch_id'] ?? null);
+            $branch = $this->validateBranchForBusiness($business, $data['branch_id'] ?? null);
+            $branchId = $branch?->id;
             $role = $this->resolveRole((string) $data['role']);
 
             $nextActive = array_key_exists('is_active', $data)
@@ -208,7 +210,7 @@ class UserManagementService
         return $merged;
     }
 
-    private function validateBranchForBusiness(Business $business, mixed $branchId): ?int
+    private function validateBranchForBusiness(Business $business, mixed $branchId): ?Branch
     {
         if ($branchId === null || $branchId === '') {
             return null;
@@ -217,7 +219,7 @@ class UserManagementService
         $branch = Branch::query()
             ->whereKey((int) $branchId)
             ->where('business_id', $business->id)
-            ->first();
+            ->first(['id', 'business_id', 'code', 'name', 'is_active']);
 
         if (! $branch instanceof Branch) {
             throw ValidationException::withMessages([
@@ -225,7 +227,7 @@ class UserManagementService
             ]);
         }
 
-        return $branch->id;
+        return $branch;
     }
 
     private function resolveRole(string $roleName): Role

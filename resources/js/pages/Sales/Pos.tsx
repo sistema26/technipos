@@ -1,5 +1,7 @@
 import {
+    memo,
     useCallback,
+    useDeferredValue,
     useEffect,
     useMemo,
     useRef,
@@ -155,6 +157,99 @@ function getProductUnitOptions(product: Product): Array<{
     return options;
 }
 
+interface PosProductCardProps {
+    product: Product;
+    inCartQty: string | undefined;
+    allowNegativeStock: boolean;
+    symbol: string;
+    onAdd: (product: Product) => void;
+}
+
+const PosProductCard = memo(function PosProductCard({
+    product,
+    inCartQty,
+    allowNegativeStock,
+    symbol,
+    onAdd,
+}: PosProductCardProps) {
+    const stockStatus = getStockStatus(product);
+    const stockQty =
+        product.current_stock ?? product.stock_balance?.quantity ?? '0.0000';
+    const isDisabled = stockStatus === 'out' && !allowNegativeStock;
+    const unitAbbr = product.base_unit?.abbreviation ?? 'UND';
+    const extraUnitsCount = (product.product_units ?? []).filter(
+        (u) => u.is_sellable,
+    ).length;
+
+    return (
+        <button
+            type="button"
+            disabled={isDisabled}
+            onClick={() => onAdd(product)}
+            className={cn(
+                'group relative flex flex-col justify-between text-left rounded-xl border p-3 transition-all',
+                isDisabled
+                    ? 'border-border bg-surface-subtle/60 opacity-60 cursor-not-allowed'
+                    : inCartQty
+                      ? 'border-primary bg-surface ring-1 ring-primary/25 shadow-2xs hover:shadow-xs'
+                      : 'border-border bg-surface hover:border-primary/50 hover:shadow-2xs active:scale-[0.99]',
+            )}
+        >
+            {inCartQty && (
+                <span className="absolute -top-2 -right-2 inline-flex items-center justify-center min-w-[24px] h-6 px-1.5 rounded-full bg-primary text-primary-foreground font-mono-num text-xs font-bold shadow-xs">
+                    {formatQuantity(inCartQty, 4)}
+                </span>
+            )}
+
+            <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono-num text-[10px] uppercase tracking-wider text-ink-muted truncate">
+                        {product.sku}
+                    </span>
+                    <Badge
+                        variant={
+                            stockStatus === 'out'
+                                ? 'danger'
+                                : stockStatus === 'low'
+                                  ? 'warning'
+                                  : 'success'
+                        }
+                        size="sm"
+                        mono
+                    >
+                        {stockStatus === 'out'
+                            ? 'Agotado'
+                            : `${formatQuantity(stockQty, 4)} ${unitAbbr}`}
+                    </Badge>
+                </div>
+
+                <p className="text-sm font-medium text-ink leading-snug line-clamp-2 min-h-[2.5rem]">
+                    {product.name}
+                </p>
+            </div>
+
+            <div className="mt-3 pt-2 border-t border-border/70 flex items-end justify-between gap-1">
+                <div>
+                    <p className="font-mono-num text-base font-bold text-ink">
+                        {formatCurrency(product.sale_price, symbol)}
+                    </p>
+                    {extraUnitsCount > 0 && (
+                        <p className="text-[10px] text-primary font-medium">
+                            +{extraUnitsCount}{' '}
+                            {extraUnitsCount === 1 ? 'presentación' : 'presentaciones'}
+                        </p>
+                    )}
+                </div>
+                {!isDisabled && (
+                    <span className="h-7 w-7 rounded-lg bg-primary-soft text-primary group-hover:bg-primary group-hover:text-primary-foreground inline-flex items-center justify-center transition-colors shrink-0">
+                        <Plus className="h-4 w-4" />
+                    </span>
+                )}
+            </div>
+        </button>
+    );
+});
+
 export default function Pos() {
     const page = usePage<PageProps<PosPageProps>>();
     const {
@@ -184,6 +279,7 @@ export default function Pos() {
 
     // Search & filters
     const [searchQuery, setSearchQuery] = useState('');
+    const deferredSearchQuery = useDeferredValue(searchQuery);
     const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
     const [onlyInStock, setOnlyInStock] = useState(false);
 
@@ -346,6 +442,13 @@ export default function Pos() {
         },
         [allowNegativeStock, cartBaseQtyByProduct, invalidateCheckoutKey],
     );
+
+    const addProductToCartRef = useRef(addProductToCart);
+    addProductToCartRef.current = addProductToCart;
+
+    const handleCardAddProduct = useCallback((product: Product) => {
+        addProductToCartRef.current(product);
+    }, []);
 
     const updateCartLineQuantity = useCallback(
         (lineKey: string, nextRawQty: string) => {
@@ -537,6 +640,28 @@ export default function Pos() {
         invalidateCheckoutKey();
     }, [invalidateCheckoutKey]);
 
+    // Precomputed O(1) barcode / presentation-barcode / SKU index
+    const barcodeIndex = useMemo(() => {
+        const index = new Map<string, { product: Product; unit: ProductUnit | null }>();
+        // Register product barcodes & SKUs first, then let sellable presentation barcodes take precedence
+        for (const product of products) {
+            if (product.sku) {
+                index.set(product.sku.toLowerCase(), { product, unit: null });
+            }
+            if (product.barcode) {
+                index.set(product.barcode.toLowerCase(), { product, unit: null });
+            }
+        }
+        for (const product of products) {
+            for (const pu of product.product_units ?? []) {
+                if (pu.is_sellable && pu.barcode) {
+                    index.set(pu.barcode.toLowerCase(), { product, unit: pu });
+                }
+            }
+        }
+        return index;
+    }, [products]);
+
     // Exact barcode / SKU matcher (also matches product_units.barcode!)
     const tryAddByExactCode = useCallback(
         (rawCode: string): boolean => {
@@ -544,58 +669,39 @@ export default function Pos() {
             if (!code) {
                 return false;
             }
-            const lower = code.toLowerCase();
-
-            // 1. Exact product_unit barcode match (e.g. Caja x 24 barcode)
-            for (const product of products) {
-                for (const pu of product.product_units ?? []) {
-                    if (pu.is_sellable && pu.barcode && pu.barcode.toLowerCase() === lower) {
-                        const added = addProductToCart(product, pu, '1.0000');
-                        if (added) {
-                            notify.success(
-                                `${product.name} (${pu.unit?.name ?? 'Presentación'}) agregado.`,
-                            );
-                        }
-                        return true;
-                    }
-                }
+            const hit = barcodeIndex.get(code.toLowerCase());
+            if (!hit) {
+                return false;
             }
-
-            // 2. Exact product barcode or exact SKU
-            const exactProduct = products.find(
-                (p) =>
-                    (p.barcode && p.barcode.toLowerCase() === lower) ||
-                    p.sku.toLowerCase() === lower,
-            );
-            if (exactProduct) {
-                const added = addProductToCart(exactProduct, null, '1.0000');
-                if (added) {
-                    notify.success(`${exactProduct.name} agregado al carrito.`);
-                }
-                return true;
+            const added = addProductToCart(hit.product, hit.unit, '1.0000');
+            if (added) {
+                notify.success(
+                    hit.unit
+                        ? `${hit.product.name} (${hit.unit.unit?.name ?? 'Presentación'}) agregado.`
+                        : `${hit.product.name} agregado al carrito.`,
+                );
             }
-
-            return false;
+            return true;
         },
-        [products, addProductToCart],
+        [barcodeIndex, addProductToCart],
     );
 
-    // Filtered catalog list
-    const filteredProducts = useMemo(() => {
-        const q = searchQuery.trim().toLowerCase();
-
-        // Include child category IDs if a parent category is selected
-        let allowedCategoryIds: Set<number> | null = null;
-        if (selectedCategoryId !== null) {
-            allowedCategoryIds = new Set<number>([selectedCategoryId]);
-            for (const cat of categories) {
-                if (cat.parent_id === selectedCategoryId) {
-                    allowedCategoryIds.add(cat.id);
-                }
+    // Include child category IDs if a parent category is selected
+    const allowedCategoryIds = useMemo(() => {
+        if (selectedCategoryId === null) {
+            return null;
+        }
+        const ids = new Set<number>([selectedCategoryId]);
+        for (const cat of categories) {
+            if (cat.parent_id === selectedCategoryId) {
+                ids.add(cat.id);
             }
         }
+        return ids;
+    }, [categories, selectedCategoryId]);
 
-        return products.filter((product) => {
+    const matchesCatalogFilter = useCallback(
+        (product: Product, queryLower: string): boolean => {
             if (allowedCategoryIds && (!product.category_id || !allowedCategoryIds.has(product.category_id))) {
                 return false;
             }
@@ -604,23 +710,30 @@ export default function Pos() {
                 return false;
             }
 
-            if (!q) {
+            if (!queryLower) {
                 return true;
             }
 
             if (
-                product.name.toLowerCase().includes(q) ||
-                product.sku.toLowerCase().includes(q) ||
-                (product.barcode && product.barcode.toLowerCase().includes(q))
+                product.name.toLowerCase().includes(queryLower) ||
+                product.sku.toLowerCase().includes(queryLower) ||
+                (product.barcode && product.barcode.toLowerCase().includes(queryLower))
             ) {
                 return true;
             }
 
             return (product.product_units ?? []).some(
-                (pu) => pu.is_sellable && pu.barcode && pu.barcode.toLowerCase().includes(q),
+                (pu) => pu.is_sellable && pu.barcode && pu.barcode.toLowerCase().includes(queryLower),
             );
-        });
-    }, [products, categories, selectedCategoryId, onlyInStock, searchQuery]);
+        },
+        [allowedCategoryIds, onlyInStock],
+    );
+
+    // Filtered catalog list (deferred query keeps typing & USB barcode input 60fps)
+    const filteredProducts = useMemo(() => {
+        const q = deferredSearchQuery.trim().toLowerCase();
+        return products.filter((product) => matchesCatalogFilter(product, q));
+    }, [products, matchesCatalogFilter, deferredSearchQuery]);
 
     // Handle Enter inside search/barcode input (USB scanner friendly!)
     const handleSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -639,11 +752,16 @@ export default function Pos() {
             return;
         }
 
-        // If exactly 1 product matches the filter, add it directly
-        if (filteredProducts.length === 1 && filteredProducts[0]) {
-            const added = addProductToCart(filteredProducts[0], null, '1.0000');
+        // Evaluate single-match fallback synchronously against current input (never stale deferred value)
+        const currentMatches =
+            deferredSearchQuery === searchQuery
+                ? filteredProducts
+                : products.filter((product) => matchesCatalogFilter(product, trimmed.toLowerCase()));
+
+        if (currentMatches.length === 1 && currentMatches[0]) {
+            const added = addProductToCart(currentMatches[0], null, '1.0000');
             if (added) {
-                notify.success(`${filteredProducts[0].name} agregado al carrito.`);
+                notify.success(`${currentMatches[0].name} agregado al carrito.`);
                 setSearchQuery('');
             }
             return;
@@ -897,6 +1015,36 @@ export default function Pos() {
                     idempotencyKey: checkoutIdempotencyKey,
                 },
             );
+
+            // Optimistically deduct sold base quantities immediately while live state refreshes in background
+            const soldBaseByProduct = new Map<number, string>();
+            for (const item of cart) {
+                const baseQty = decMul(item.quantity || '0', item.conversionFactor, 4);
+                const prevSold = soldBaseByProduct.get(item.product.id) ?? '0.0000';
+                soldBaseByProduct.set(item.product.id, decAdd(prevSold, baseQty, 4));
+            }
+            if (soldBaseByProduct.size > 0 && !response.idempotent_replay) {
+                setProducts((prev) =>
+                    prev.map((prod) => {
+                        const deducted = soldBaseByProduct.get(prod.id);
+                        if (!deducted) {
+                            return prod;
+                        }
+                        const currentQty = decNormalize(
+                            prod.current_stock ?? prod.stock_balance?.quantity ?? '0.0000',
+                            4,
+                        );
+                        const nextQty = decSub(currentQty, deducted, 4);
+                        return {
+                            ...prod,
+                            current_stock: nextQty,
+                            stock_balance: prod.stock_balance
+                                ? { ...prod.stock_balance, quantity: nextQty }
+                                : prod.stock_balance,
+                        };
+                    }),
+                );
+            }
 
             setPaymentModalOpen(false);
             setCompletedSale(response.sale);
@@ -1219,6 +1367,8 @@ export default function Pos() {
                 <div className="flex items-center gap-2">
                     <Link
                         href="/sales"
+                        prefetch="hover"
+                        cacheFor="30s"
                         className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-surface text-xs font-medium text-ink hover:border-border-strong transition-colors"
                     >
                         <History className="h-3.5 w-3.5 text-ink-muted" />
@@ -1429,91 +1579,16 @@ export default function Pos() {
                             </div>
                         ) : (
                             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5">
-                                {filteredProducts.map((product) => {
-                                    const stockStatus = getStockStatus(product);
-                                    const stockQty =
-                                        product.current_stock ??
-                                        product.stock_balance?.quantity ??
-                                        '0.0000';
-                                    const inCartQty = cartCountByProduct.get(product.id);
-                                    const isDisabled = stockStatus === 'out' && !allowNegativeStock;
-                                    const unitAbbr = product.base_unit?.abbreviation ?? 'UND';
-                                    const extraUnitsCount = (product.product_units ?? []).filter(
-                                        (u) => u.is_sellable,
-                                    ).length;
-
-                                    return (
-                                        <button
-                                            key={product.id}
-                                            type="button"
-                                            disabled={isDisabled}
-                                            onClick={() => addProductToCart(product)}
-                                            className={cn(
-                                                'group relative flex flex-col justify-between text-left rounded-xl border p-3 transition-all',
-                                                isDisabled
-                                                    ? 'border-border bg-surface-subtle/60 opacity-60 cursor-not-allowed'
-                                                    : inCartQty
-                                                      ? 'border-primary bg-surface ring-1 ring-primary/25 shadow-2xs hover:shadow-xs'
-                                                      : 'border-border bg-surface hover:border-primary/50 hover:shadow-2xs active:scale-[0.99]',
-                                            )}
-                                        >
-                                            {/* In-cart quantity pill */}
-                                            {inCartQty && (
-                                                <span className="absolute -top-2 -right-2 inline-flex items-center justify-center min-w-[24px] h-6 px-1.5 rounded-full bg-primary text-primary-foreground font-mono-num text-xs font-bold shadow-xs">
-                                                    {formatQuantity(inCartQty, 4)}
-                                                </span>
-                                            )}
-
-                                            <div className="space-y-1.5">
-                                                <div className="flex items-center justify-between gap-1">
-                                                    <span className="font-mono-num text-[10px] uppercase tracking-wider text-ink-muted truncate">
-                                                        {product.sku}
-                                                    </span>
-                                                    <Badge
-                                                        variant={
-                                                            stockStatus === 'out'
-                                                                ? 'danger'
-                                                                : stockStatus === 'low'
-                                                                  ? 'warning'
-                                                                  : 'success'
-                                                        }
-                                                        size="sm"
-                                                        mono
-                                                    >
-                                                        {stockStatus === 'out'
-                                                            ? 'Agotado'
-                                                            : `${formatQuantity(stockQty, 4)} ${unitAbbr}`}
-                                                    </Badge>
-                                                </div>
-
-                                                <p className="text-sm font-medium text-ink leading-snug line-clamp-2 min-h-[2.5rem]">
-                                                    {product.name}
-                                                </p>
-                                            </div>
-
-                                            <div className="mt-3 pt-2 border-t border-border/70 flex items-end justify-between gap-1">
-                                                <div>
-                                                    <p className="font-mono-num text-base font-bold text-ink">
-                                                        {formatCurrency(product.sale_price, symbol)}
-                                                    </p>
-                                                    {extraUnitsCount > 0 && (
-                                                        <p className="text-[10px] text-primary font-medium">
-                                                            +{extraUnitsCount}{' '}
-                                                            {extraUnitsCount === 1
-                                                                ? 'presentación'
-                                                                : 'presentaciones'}
-                                                        </p>
-                                                    )}
-                                                </div>
-                                                {!isDisabled && (
-                                                    <span className="h-7 w-7 rounded-lg bg-primary-soft text-primary group-hover:bg-primary group-hover:text-primary-foreground inline-flex items-center justify-center transition-colors shrink-0">
-                                                        <Plus className="h-4 w-4" />
-                                                    </span>
-                                                )}
-                                            </div>
-                                        </button>
-                                    );
-                                })}
+                                {filteredProducts.map((product) => (
+                                    <PosProductCard
+                                        key={product.id}
+                                        product={product}
+                                        inCartQty={cartCountByProduct.get(product.id)}
+                                        allowNegativeStock={allowNegativeStock}
+                                        symbol={symbol}
+                                        onAdd={handleCardAddProduct}
+                                    />
+                                ))}
                             </div>
                         )}
                     </section>
@@ -1567,52 +1642,60 @@ export default function Pos() {
             </div>
 
             {/* Mobile Cart Drawer */}
-            <Drawer
-                open={mobileCartOpen}
-                onClose={() => setMobileCartOpen(false)}
-                title="Carrito de venta"
-                size="md"
-                className="p-0"
-            >
-                <div className="-mx-5 -my-4 h-[calc(100dvh-72px)]">{renderCartBody()}</div>
-            </Drawer>
+            {mobileCartOpen && (
+                <Drawer
+                    open={mobileCartOpen}
+                    onClose={() => setMobileCartOpen(false)}
+                    title="Carrito de venta"
+                    size="md"
+                    className="p-0"
+                >
+                    <div className="-mx-5 -my-4 h-[calc(100dvh-72px)]">{renderCartBody()}</div>
+                </Drawer>
+            )}
 
             {/* Payment Modal */}
-            <PaymentModal
-                open={paymentModalOpen}
-                onClose={() => setPaymentModalOpen(false)}
-                total={totals.grandTotal}
-                currency={currency}
-                customerName={customerName}
-                submitting={submittingSale}
-                errorMessage={paymentError}
-                onConfirm={handleConfirmSale}
-            />
+            {paymentModalOpen && (
+                <PaymentModal
+                    open={paymentModalOpen}
+                    onClose={() => setPaymentModalOpen(false)}
+                    total={totals.grandTotal}
+                    currency={currency}
+                    customerName={customerName}
+                    submitting={submittingSale}
+                    errorMessage={paymentError}
+                    onConfirm={handleConfirmSale}
+                />
+            )}
 
             {/* Receipt Preview & Print Modal */}
-            <ReceiptPrint
-                open={completedSale !== null}
-                sale={completedSale}
-                business={business}
-                branch={branch}
-                currency={currency}
-                mode={receiptMode}
-                onClose={() => setCompletedSale(null)}
-                onNewSale={handleNewSaleFromReceipt}
-            />
+            {completedSale !== null && (
+                <ReceiptPrint
+                    open
+                    sale={completedSale}
+                    business={business}
+                    branch={branch}
+                    currency={currency}
+                    mode={receiptMode}
+                    onClose={() => setCompletedSale(null)}
+                    onNewSale={handleNewSaleFromReceipt}
+                />
+            )}
 
             {/* Cash Session Modal */}
-            <CashSessionModal
-                open={cashModalOpen}
-                onClose={() => setCashModalOpen(false)}
-                cashSession={cashSession}
-                summary={cashSummary}
-                currency={currency}
-                onSessionUpdated={(nextSession, nextSummary) => {
-                    setCashSession(nextSession);
-                    setCashSummary(nextSummary);
-                }}
-            />
+            {cashModalOpen && (
+                <CashSessionModal
+                    open={cashModalOpen}
+                    onClose={() => setCashModalOpen(false)}
+                    cashSession={cashSession}
+                    summary={cashSummary}
+                    currency={currency}
+                    onSessionUpdated={(nextSession, nextSummary) => {
+                        setCashSession(nextSession);
+                        setCashSummary(nextSummary);
+                    }}
+                />
+            )}
 
             {/* Recent Sales Quick Reprint Modal */}
             <Modal

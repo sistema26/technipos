@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useMemo, useState, type FormEvent } from 'react';
 import { router } from '@inertiajs/react';
 import { z } from 'zod';
 import {
@@ -137,7 +137,7 @@ export function UsersTab({
         setUserModalOpen(true);
     };
 
-    const openEditModal = (target: SettingsUser) => {
+    const openEditModal = useCallback((target: SettingsUser) => {
         setEditingUser(target);
         setName(target.name);
         setEmail(target.email);
@@ -147,14 +147,14 @@ export function UsersTab({
         setIsActive(Boolean(target.is_active));
         setClientErrors({});
         setUserModalOpen(true);
-    };
+    }, [roles]);
 
-    const openResetPasswordModal = (target: SettingsUser) => {
+    const openResetPasswordModal = useCallback((target: SettingsUser) => {
         setPasswordModalUser(target);
         setNewPassword('');
         setNewPasswordConfirmation('');
         setClientErrors({});
-    };
+    }, []);
 
     const handleUserSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -185,6 +185,7 @@ export function UsersTab({
                 },
                 {
                     preserveScroll: true,
+                    only: ['users', 'branches', 'roles', 'flash', 'errors'],
                     onSuccess: () => setUserModalOpen(false),
                     onFinish: () => setSubmitting(false),
                 },
@@ -225,6 +226,7 @@ export function UsersTab({
             },
             {
                 preserveScroll: true,
+                only: ['users', 'branches', 'roles', 'flash', 'errors'],
                 onSuccess: () => setUserModalOpen(false),
                 onFinish: () => setSubmitting(false),
             },
@@ -259,25 +261,27 @@ export function UsersTab({
             },
             {
                 preserveScroll: true,
+                only: ['flash', 'errors'],
                 onSuccess: () => setPasswordModalUser(null),
                 onFinish: () => setSubmitting(false),
             },
         );
     };
 
-    const handleToggleActive = (target: SettingsUser) => {
+    const handleToggleActive = useCallback((target: SettingsUser) => {
         setBusyUserId(target.id);
         router.patch(
             `/settings/users/${target.id}/toggle`,
             {},
             {
                 preserveScroll: true,
+                only: ['users', 'branches', 'roles', 'flash', 'errors'],
                 onFinish: () => setBusyUserId(null),
             },
         );
-    };
+    }, []);
 
-    const columns: EditorialColumn<SettingsUser>[] = [
+    const columns = useMemo<EditorialColumn<SettingsUser>[]>(() => [
         {
             key: 'user',
             header: 'Usuario',
@@ -385,7 +389,7 @@ export function UsersTab({
                 );
             },
         },
-    ];
+    ], [busyUserId, currentUserId, handleToggleActive, openEditModal, openResetPasswordModal, roleLabelMap]);
 
     const fieldError = (key: string) => clientErrors[key] ?? serverErrors[key];
 
@@ -458,189 +462,189 @@ export function UsersTab({
             />
 
             {/* Create / Edit User Modal */}
-            <Modal
-                open={userModalOpen}
-                onClose={() => !submitting && setUserModalOpen(false)}
-                title={editingUser ? `Editar usuario: ${editingUser.name}` : 'Crear nuevo usuario'}
-                description="Asigne el rol comercial y la sucursal predeterminada de operación."
-                footer={
-                    <div className="flex items-center justify-end gap-2">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={submitting}
-                            onClick={() => setUserModalOpen(false)}
-                        >
-                            Cancelar
-                        </Button>
-                        <Button
-                            type="submit"
-                            form="user-form"
-                            variant="primary"
-                            loading={submitting}
-                        >
-                            {editingUser ? 'Guardar cambios' : 'Crear usuario'}
-                        </Button>
-                    </div>
-                }
-            >
-                <form id="user-form" onSubmit={handleUserSubmit} className="space-y-4" noValidate>
-                    <Input
-                        label="Nombre completo"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        error={fieldError('name')}
-                        placeholder="Carlos Mendoza"
-                    />
-
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {userModalOpen && (
+                <Modal
+                    open={userModalOpen}
+                    onClose={() => !submitting && setUserModalOpen(false)}
+                    title={editingUser ? `Editar usuario: ${editingUser.name}` : 'Crear nuevo usuario'}
+                    description="Asigne el rol comercial y la sucursal predeterminada de operación."
+                    footer={
+                        <div className="flex items-center justify-end gap-2">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={submitting}
+                                onClick={() => setUserModalOpen(false)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                form="user-form"
+                                variant="primary"
+                                loading={submitting}
+                            >
+                                {editingUser ? 'Guardar cambios' : 'Crear usuario'}
+                            </Button>
+                        </div>
+                    }
+                >
+                    <form id="user-form" onSubmit={handleUserSubmit} className="space-y-4" noValidate>
                         <Input
-                            type="email"
-                            label="Correo electrónico"
+                            label="Nombre completo"
                             required
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            error={fieldError('email')}
-                            placeholder="operador@technipos.ni"
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                            error={fieldError('name')}
+                            placeholder="Carlos Mendoza"
                         />
-                        <Input
-                            label="Teléfono"
-                            mono
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            error={fieldError('phone')}
-                            placeholder="+505 8888-0000"
-                        />
-                    </div>
 
-                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                        <Select
-                            label="Rol comercial"
-                            required
-                            value={role}
-                            onChange={(e) => setRole(e.target.value)}
-                            error={fieldError('role')}
-                            options={roles.map((r) => ({ value: r.name, label: r.label }))}
-                        />
-                        <Select
-                            label="Sucursal por defecto"
-                            value={branchId}
-                            onChange={(e) => setBranchId(e.target.value)}
-                            error={fieldError('branch_id')}
-                            options={[
-                                { value: '', label: 'Sucursal principal (automática)' },
-                                ...branches.map((b) => ({
-                                    value: String(b.id),
-                                    label: `${b.name} (${b.code})${b.is_active ? '' : ' — Inactiva'}`,
-                                })),
-                            ]}
-                        />
-                    </div>
-
-                    {!editingUser && (
-                        <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <Input
-                                type="password"
-                                label="Contraseña inicial"
+                                type="email"
+                                label="Correo electrónico"
                                 required
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                error={fieldError('password')}
-                                placeholder="Mínimo 8 caracteres"
+                                value={email}
+                                onChange={(e) => setEmail(e.target.value)}
+                                error={fieldError('email')}
+                                placeholder="operador@technipos.ni"
                             />
                             <Input
-                                type="password"
-                                label="Confirmar contraseña"
-                                required
-                                value={passwordConfirmation}
-                                onChange={(e) => setPasswordConfirmation(e.target.value)}
-                                error={fieldError('password_confirmation')}
-                                placeholder="Repita la contraseña"
+                                label="Teléfono"
+                                mono
+                                value={phone}
+                                onChange={(e) => setPhone(e.target.value)}
+                                error={fieldError('phone')}
+                                placeholder="+505 8888-0000"
                             />
                         </div>
-                    )}
 
-                    <label className="flex cursor-pointer items-center gap-2.5 border-t border-border pt-3 text-sm text-ink">
-                        <input
-                            type="checkbox"
-                            checked={isActive}
-                            disabled={editingUser?.id === currentUserId}
-                            onChange={(e) => setIsActive(e.target.checked)}
-                            className="h-4 w-4 rounded border-border text-primary focus:ring-primary/30 disabled:opacity-50"
-                        />
-                        <span>Cuenta activa con permiso para iniciar sesión</span>
-                    </label>
-                    {fieldError('is_active') && (
-                        <p className="text-xs text-danger">{fieldError('is_active')}</p>
-                    )}
-                </form>
-            </Modal>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                            <Select
+                                label="Rol comercial"
+                                required
+                                value={role}
+                                onChange={(e) => setRole(e.target.value)}
+                                error={fieldError('role')}
+                                options={roles.map((r) => ({ value: r.name, label: r.label }))}
+                            />
+                            <Select
+                                label="Sucursal por defecto"
+                                value={branchId}
+                                onChange={(e) => setBranchId(e.target.value)}
+                                error={fieldError('branch_id')}
+                                options={[
+                                    { value: '', label: 'Sucursal principal (automática)' },
+                                    ...branches.map((b) => ({
+                                        value: String(b.id),
+                                        label: `${b.name} (${b.code})${b.is_active ? '' : ' — Inactiva'}`,
+                                    })),
+                                ]}
+                            />
+                        </div>
+
+                        {!editingUser && (
+                            <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+                                <Input
+                                    type="password"
+                                    label="Contraseña inicial"
+                                    required
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    error={fieldError('password')}
+                                    placeholder="Mínimo 8 caracteres"
+                                />
+                                <Input
+                                    type="password"
+                                    label="Confirmar contraseña"
+                                    required
+                                    value={passwordConfirmation}
+                                    onChange={(e) => setPasswordConfirmation(e.target.value)}
+                                    error={fieldError('password_confirmation')}
+                                    placeholder="Repita la contraseña"
+                                />
+                            </div>
+                        )}
+
+                        <label className="flex cursor-pointer items-center gap-2.5 border-t border-border pt-3 text-sm text-ink">
+                            <input
+                                type="checkbox"
+                                checked={isActive}
+                                disabled={editingUser?.id === currentUserId}
+                                onChange={(e) => setIsActive(e.target.checked)}
+                                className="h-4 w-4 rounded border-border text-primary focus:ring-primary/30 disabled:opacity-50"
+                            />
+                            <span>Cuenta activa con permiso para iniciar sesión</span>
+                        </label>
+                        {fieldError('is_active') && (
+                            <p className="text-xs text-danger">{fieldError('is_active')}</p>
+                        )}
+                    </form>
+                </Modal>
+            )}
 
             {/* Reset Password Modal */}
-            <Modal
-                open={Boolean(passwordModalUser)}
-                onClose={() => !submitting && setPasswordModalUser(null)}
-                size="sm"
-                title="Restablecer contraseña"
-                description={
-                    passwordModalUser
-                        ? `Cuenta: ${passwordModalUser.name} (${passwordModalUser.email})`
-                        : undefined
-                }
-                footer={
-                    <div className="flex items-center justify-end gap-2">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={submitting}
-                            onClick={() => setPasswordModalUser(null)}
-                        >
-                            Cancelar
-                        </Button>
-                        <Button
-                            type="submit"
-                            form="reset-password-form"
-                            variant="primary"
-                            loading={submitting}
-                        >
-                            Actualizar contraseña
-                        </Button>
-                    </div>
-                }
-            >
-                <form
-                    id="reset-password-form"
-                    onSubmit={handleResetPasswordSubmit}
-                    className="space-y-4"
-                    noValidate
+            {passwordModalUser && (
+                <Modal
+                    open
+                    onClose={() => !submitting && setPasswordModalUser(null)}
+                    size="sm"
+                    title="Restablecer contraseña"
+                    description={`Cuenta: ${passwordModalUser.name} (${passwordModalUser.email})`}
+                    footer={
+                        <div className="flex items-center justify-end gap-2">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={submitting}
+                                onClick={() => setPasswordModalUser(null)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                form="reset-password-form"
+                                variant="primary"
+                                loading={submitting}
+                            >
+                                Actualizar contraseña
+                            </Button>
+                        </div>
+                    }
                 >
-                    <Alert variant="info">
-                        Al restablecer la contraseña, se revocarán los tokens API activos de este
-                        usuario y el evento quedará registrado en auditoría.
-                    </Alert>
+                    <form
+                        id="reset-password-form"
+                        onSubmit={handleResetPasswordSubmit}
+                        className="space-y-4"
+                        noValidate
+                    >
+                        <Alert variant="info">
+                            Al restablecer la contraseña, se revocarán los tokens API activos de este
+                            usuario y el evento quedará registrado en auditoría.
+                        </Alert>
 
-                    <Input
-                        type="password"
-                        label="Nueva contraseña"
-                        required
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        error={fieldError('password')}
-                        placeholder="Mínimo 8 caracteres"
-                    />
+                        <Input
+                            type="password"
+                            label="Nueva contraseña"
+                            required
+                            value={newPassword}
+                            onChange={(e) => setNewPassword(e.target.value)}
+                            error={fieldError('password')}
+                            placeholder="Mínimo 8 caracteres"
+                        />
 
-                    <Input
-                        type="password"
-                        label="Confirmar nueva contraseña"
-                        required
-                        value={newPasswordConfirmation}
-                        onChange={(e) => setNewPasswordConfirmation(e.target.value)}
-                        error={fieldError('password_confirmation')}
-                        placeholder="Repita la contraseña"
-                    />
-                </form>
-            </Modal>
+                        <Input
+                            type="password"
+                            label="Confirmar nueva contraseña"
+                            required
+                            value={newPasswordConfirmation}
+                            onChange={(e) => setNewPasswordConfirmation(e.target.value)}
+                            error={fieldError('password_confirmation')}
+                            placeholder="Repita la contraseña"
+                        />
+                    </form>
+                </Modal>
+            )}
         </div>
     );
 }

@@ -31,6 +31,8 @@ php artisan storage:link || true
 php artisan config:cache
 php artisan route:cache
 php artisan view:cache
+php artisan event:cache
 
+rm -f /tmp/php-fpm/php-fpm.sock
 php-fpm -y /etc/php-fpm-hf.conf -D
 exec nginx -e /dev/stderr -c /tmp/nginx-runtime.conf -g "daemon off;"

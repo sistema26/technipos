@@ -214,7 +214,7 @@ return [
          * file. Using 'default' here means to use the `default` set in cache.php.
          */
 
-        'store' => 'default',
+        'store' => env('PERMISSION_CACHE_STORE', 'default'),
 
         /*
          * Columns of the permissions and roles tables that are left out of the

@@ -51,7 +51,14 @@ class SettingsController extends Controller
             ? $requestedTab
             : $allowedTabs[0];
 
-        $branches = ($canManageSettings || $canManageUsers)
+        // Only query data required for the active tab (each tab switch performs an Inertia GET with ?tab=...)
+        $needsBranches = ($canManageSettings || $canManageUsers) && in_array($activeTab, ['branches', 'users'], true);
+        $needsUsers = $canManageUsers && $activeTab === 'users';
+        $needsRoles = $canManageUsers && in_array($activeTab, ['users', 'roles'], true);
+        $needsPermissionGroups = $canManageUsers && $activeTab === 'roles';
+        $needsAudit = $canViewAudit && $activeTab === 'audit';
+
+        $branches = $needsBranches
             ? Branch::query()
                 ->where('business_id', $business->id)
                 ->withCount('users')
@@ -63,7 +70,7 @@ class SettingsController extends Controller
                 ->all()
             : [];
 
-        $users = $canManageUsers
+        $users = $needsUsers
             ? User::query()
                 ->where('business_id', $business->id)
                 ->with(['roles:id,name', 'branch:id,code,name'])
@@ -74,11 +81,11 @@ class SettingsController extends Controller
                 ->all()
             : [];
 
-        $roles = $canManageUsers
+        $roles = $needsRoles
             ? $this->rolePermissionService->listRolesForBusiness($business->id)
             : [];
 
-        $permissionGroups = $canManageUsers
+        $permissionGroups = $needsPermissionGroups
             ? $this->rolePermissionService->listPermissionGroups()
             : [];
 
@@ -91,19 +98,19 @@ class SettingsController extends Controller
             'date_to' => trim((string) $request->query('audit_date_to', '')),
         ];
 
-        $auditLogs = null;
-        $auditFilterOptions = [
-            'actions' => [],
-            'entities' => [],
-            'users' => [],
-        ];
+        $auditLogs = $needsAudit
+            ? fn (): array => $this->buildAuditPaginator($business->id, $auditFilters, $request)
+            : null;
 
-        if ($canViewAudit) {
-            $auditLogs = $this->buildAuditPaginator($business->id, $auditFilters, $request);
-            $auditFilterOptions = $this->buildAuditFilterOptions($business->id);
-        }
+        $auditFilterOptions = $needsAudit
+            ? fn (): array => $this->buildAuditFilterOptions($business->id)
+            : [
+                'actions' => [],
+                'entities' => [],
+                'users' => [],
+            ];
 
-        return Inertia::render('Settings/Index', [
+        $props = [
             'activeTab' => $activeTab,
             'allowedTabs' => $allowedTabs,
             'capabilities' => [
@@ -112,7 +119,6 @@ class SettingsController extends Controller
                 'canViewAudit' => $canViewAudit,
             ],
             'businessSettings' => $this->contextResolver->formatBusiness($business),
-            'branches' => $branches,
             'users' => $users,
             'roles' => $roles,
             'permissionGroups' => $permissionGroups,
@@ -120,7 +126,15 @@ class SettingsController extends Controller
             'auditLogs' => $auditLogs,
             'auditFilters' => $auditFilters,
             'auditFilterOptions' => $auditFilterOptions,
-        ]);
+        ];
+
+        // Only override shared `branches` prop on tabs that need full branch management metadata (including inactive & users_count);
+        // keep HandleInertiaRequests' shared active `branches` intact on other tabs so the sidebar branch switcher stays visible.
+        if ($needsBranches) {
+            $props['branches'] = $branches;
+        }
+
+        return Inertia::render('Settings/Index', $props);
     }
 
     /**

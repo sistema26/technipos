@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { Link, router, usePage } from '@inertiajs/react';
 import {
     AlertTriangle,
@@ -13,16 +13,6 @@ import {
     TrendingUp,
     Truck,
 } from 'lucide-react';
-import {
-    Area,
-    Bar,
-    CartesianGrid,
-    ComposedChart,
-    ResponsiveContainer,
-    Tooltip,
-    XAxis,
-    YAxis,
-} from 'recharts';
 import { AppLayout } from '@/layouts';
 import {
     Badge,
@@ -49,6 +39,8 @@ import {
     toNumber,
 } from '@/services/format';
 import type { PageProps, StockMovementType } from '@/types';
+
+const SalesTrendChart = lazy(() => import('./SalesTrendChart'));
 
 interface DashboardPeriod {
     preset: string;
@@ -234,6 +226,7 @@ export default function DashboardIndex() {
         router.get('/dashboard', params, {
             preserveState: true,
             preserveScroll: true,
+            only: ['metrics', 'filters', 'selectedBranch'],
         });
     };
 
@@ -537,7 +530,7 @@ export default function DashboardIndex() {
                     actions={
                         <div className="flex flex-wrap items-center gap-2">
                             {can('reports.view') && (
-                                <Link href="/reports">
+                                <Link href="/reports" prefetch="hover" cacheFor="30s">
                                     <Button
                                         variant="outline"
                                         size="sm"
@@ -548,7 +541,7 @@ export default function DashboardIndex() {
                                 </Link>
                             )}
                             {can('sales.create') && (
-                                <Link href="/pos">
+                                <Link href="/pos" prefetch="hover" cacheFor="30s">
                                     <Button
                                         variant="accent"
                                         size="sm"
@@ -695,77 +688,17 @@ export default function DashboardIndex() {
                                 description="No existen ventas confirmadas en el período seleccionado."
                             />
                         ) : (
-                            <div className="h-64 w-full">
-                                <ResponsiveContainer width="100%" height="100%">
-                                    <ComposedChart
-                                        data={chartData}
-                                        margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
-                                    >
-                                        <CartesianGrid
-                                            strokeDasharray="3 3"
-                                            vertical={false}
-                                            stroke="var(--color-border)"
-                                        />
-                                        <XAxis
-                                            dataKey="label"
-                                            tick={{ fontSize: 11, fill: 'var(--color-ink-muted)' }}
-                                            axisLine={{ stroke: 'var(--color-border)' }}
-                                            tickLine={false}
-                                        />
-                                        <YAxis
-                                            tick={{ fontSize: 11, fill: 'var(--color-ink-muted)' }}
-                                            axisLine={false}
-                                            tickLine={false}
-                                            width={72}
-                                            tickFormatter={(val: number) =>
-                                                `${symbol} ${val.toLocaleString('es-NI')}`
-                                            }
-                                        />
-                                        <Tooltip
-                                            cursor={{ fill: 'rgba(25, 59, 50, 0.06)' }}
-                                            contentStyle={{
-                                                backgroundColor: 'var(--color-surface)',
-                                                borderColor: 'var(--color-border)',
-                                                borderRadius: '8px',
-                                                fontSize: '12px',
-                                            }}
-                                            formatter={(value: unknown, name: unknown) => {
-                                                const num = toNumber(value as string | number, 0);
-                                                const label =
-                                                    name === 'salesNumeric'
-                                                        ? 'Ventas confirmadas'
-                                                        : 'Compras recibidas';
-                                                return [formatCurrency(num, symbol), label];
-                                            }}
-                                            labelFormatter={(label: unknown) => `Fecha: ${String(label)}`}
-                                        />
-                                        <Area
-                                            type="monotone"
-                                            dataKey="salesNumeric"
-                                            fill="#D9E5DA"
-                                            fillOpacity={0.35}
-                                            stroke="none"
-                                            tooltipType="none"
-                                        />
-                                        <Bar
-                                            dataKey="salesNumeric"
-                                            name="salesNumeric"
-                                            fill="#193B32"
-                                            radius={[4, 4, 0, 0]}
-                                            maxBarSize={42}
-                                        />
-                                        {canViewFinancials && (
-                                            <Bar
-                                                dataKey="purchasesNumeric"
-                                                name="purchasesNumeric"
-                                                fill="#D17B57"
-                                                radius={[4, 4, 0, 0]}
-                                                maxBarSize={26}
-                                            />
-                                        )}
-                                    </ComposedChart>
-                                </ResponsiveContainer>
-                            </div>
+                            <Suspense
+                                fallback={
+                                    <div className="h-64 w-full animate-pulse rounded-lg bg-surface-subtle" />
+                                }
+                            >
+                                <SalesTrendChart
+                                    data={chartData}
+                                    symbol={symbol}
+                                    canViewFinancials={canViewFinancials}
+                                />
+                            </Suspense>
                         )}
                     </div>
                 </section>
@@ -786,6 +719,8 @@ export default function DashboardIndex() {
                             {can('reports.view') && (
                                 <Link
                                     href="/reports?type=top_products"
+                                    prefetch="hover"
+                                    cacheFor="30s"
                                     className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
                                 >
                                     Ranking completo

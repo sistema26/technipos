@@ -3,19 +3,25 @@
 namespace App\Domain\Reports\Services;
 
 use App\Domain\Kardex\Services\KardexQueryService;
+use App\Models\Branch;
 use App\Models\Business;
 use App\Models\Kardex;
+use App\Models\Product;
 use App\Models\Purchase;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\StockBalance;
 use App\Support\Money;
+use App\Support\TenantContextCache;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Throwable;
 
 class DashboardMetricsService
 {
+    public function __construct(
+        private readonly ?TenantContextCache $contextCache = null,
+    ) {}
     public const array PERIOD_PRESETS = [
         'today' => 'Hoy',
         'yesterday' => 'Ayer',
@@ -96,20 +102,29 @@ class DashboardMetricsService
         $businessId = $business->id;
         $exchangeRate = (string) ($business->exchange_rate ?: '0');
 
-        // 1. Confirmed Sales (strictly excluding voided and returned sales from revenue)
-        $confirmedSalesQuery = Sale::query()
+        // 1. Confirmed & Voided Sales in a single query (strictly excluding voided and returned sales from revenue)
+        $periodSales = Sale::query()
             ->where('business_id', $businessId)
             ->when($branchId !== null, fn (Builder $q) => $q->where('branch_id', $branchId))
-            ->where('status', Sale::STATUS_CONFIRMED)
-            ->whereBetween('sale_date', [$start, $end]);
-
-        $confirmedSales = $confirmedSalesQuery->get(['id', 'sale_date', 'subtotal', 'discount', 'tax', 'total']);
+            ->whereIn('status', [Sale::STATUS_CONFIRMED, Sale::STATUS_VOIDED])
+            ->whereBetween('sale_date', [$start, $end])
+            ->get(['id', 'sale_date', 'status', 'subtotal', 'discount', 'tax', 'total']);
 
         $salesTotal = '0.00';
         $salesDiscountTotal = '0.00';
         $salesByDay = [];
+        $confirmedSaleIds = [];
+        $salesCount = 0;
+        $voidedSalesCount = 0;
 
-        foreach ($confirmedSales as $sale) {
+        foreach ($periodSales as $sale) {
+            if ($sale->status === Sale::STATUS_VOIDED) {
+                $voidedSalesCount++;
+                continue;
+            }
+
+            $salesCount++;
+            $confirmedSaleIds[] = $sale->id;
             $salesTotal = Money::add($salesTotal, (string) $sale->total, Money::MONEY_SCALE);
             $salesDiscountTotal = Money::add($salesDiscountTotal, (string) $sale->discount, Money::MONEY_SCALE);
 
@@ -121,7 +136,6 @@ class DashboardMetricsService
             $salesByDay[$dayKey]['transactions']++;
         }
 
-        $salesCount = $confirmedSales->count();
         $averageTicket = $salesCount > 0
             ? Money::div($salesTotal, $salesCount, Money::MONEY_SCALE)
             : '0.00';
@@ -129,13 +143,6 @@ class DashboardMetricsService
         $salesTotalUsd = Money::compare($exchangeRate, '0', 4) > 0
             ? Money::div($salesTotal, $exchangeRate, Money::MONEY_SCALE)
             : '0.00';
-
-        $voidedSalesCount = Sale::query()
-            ->where('business_id', $businessId)
-            ->when($branchId !== null, fn (Builder $q) => $q->where('branch_id', $branchId))
-            ->where('status', Sale::STATUS_VOIDED)
-            ->whereBetween('sale_date', [$start, $end])
-            ->count();
 
         // 2. Received Purchases (gated to dashboard.view)
         $purchasesTotal = null;
@@ -173,6 +180,11 @@ class DashboardMetricsService
             }
         }
 
+        // Reuse cached active branches to avoid repeated `branches` eager-load queries
+        $branchesById = ($this->contextCache ?? app(TenantContextCache::class))
+            ->activeBranches($businessId)
+            ->keyBy('id');
+
         // 3. Inventory Valuation & Stock Alerts
         $balances = StockBalance::query()
             ->where('business_id', $businessId)
@@ -181,10 +193,11 @@ class DashboardMetricsService
             ->with([
                 'product:id,sku,name,minimum_stock,sale_price,base_unit_id,category_id',
                 'product.baseUnit:id,name,abbreviation',
-                'branch:id,code,name',
             ])
             ->get();
 
+        /** @var array<int, Product> $loadedProducts */
+        $loadedProducts = [];
         $inventoryValuePrecise = '0.0000';
         $inventoryUnitsTotal = '0.0000';
         $lowStockCount = 0;
@@ -192,6 +205,12 @@ class DashboardMetricsService
         $stockAlerts = [];
 
         foreach ($balances as $balance) {
+            if ($balance->product instanceof Product) {
+                $loadedProducts[$balance->product_id] = $balance->product;
+            }
+
+            /** @var Branch|null $branchModel */
+            $branchModel = $branchesById->get($balance->branch_id);
             $qty = (string) $balance->quantity;
             $avgCost = (string) $balance->average_cost;
             $minStock = (string) ($balance->product?->minimum_stock ?? '0.0000');
@@ -214,8 +233,8 @@ class DashboardMetricsService
                     'name' => $balance->product?->name ?? 'Producto',
                     'unit' => $balance->product?->baseUnit?->abbreviation ?? 'UND',
                     'branch_id' => $balance->branch_id,
-                    'branch_name' => $balance->branch?->name ?? '',
-                    'branch_code' => $balance->branch?->code ?? '',
+                    'branch_name' => $branchModel?->name ?? '',
+                    'branch_code' => $branchModel?->code ?? '',
                     'quantity' => Money::normalize($qty, Money::QUANTITY_SCALE),
                     'minimum_stock' => Money::normalize($minStock, Money::QUANTITY_SCALE),
                     'status' => 'out_of_stock',
@@ -228,8 +247,8 @@ class DashboardMetricsService
                     'name' => $balance->product?->name ?? 'Producto',
                     'unit' => $balance->product?->baseUnit?->abbreviation ?? 'UND',
                     'branch_id' => $balance->branch_id,
-                    'branch_name' => $balance->branch?->name ?? '',
-                    'branch_code' => $balance->branch?->code ?? '',
+                    'branch_name' => $branchModel?->name ?? '',
+                    'branch_code' => $branchModel?->code ?? '',
                     'quantity' => Money::normalize($qty, Money::QUANTITY_SCALE),
                     'minimum_stock' => Money::normalize($minStock, Money::QUANTITY_SCALE),
                     'status' => 'low_stock',
@@ -251,13 +270,11 @@ class DashboardMetricsService
             : null;
 
         // 4. Top 5 Best-Selling Products (confirmed sales only)
-        $confirmedSaleIds = $confirmedSales->pluck('id')->all();
         $topProducts = [];
 
         if ($confirmedSaleIds !== []) {
             $saleItems = SaleItem::query()
                 ->whereIn('sale_id', $confirmedSaleIds)
-                ->with(['product:id,base_unit_id', 'product.baseUnit:id,abbreviation'])
                 ->get([
                     'id',
                     'sale_id',
@@ -268,6 +285,22 @@ class DashboardMetricsService
                     'line_total',
                 ]);
 
+            $missingProductIds = [];
+            foreach ($saleItems as $item) {
+                if (! isset($loadedProducts[$item->product_id])) {
+                    $missingProductIds[$item->product_id] = true;
+                }
+            }
+            if ($missingProductIds !== []) {
+                $extraProducts = Product::query()
+                    ->whereIn('id', array_keys($missingProductIds))
+                    ->with('baseUnit:id,abbreviation')
+                    ->get(['id', 'sku', 'name', 'base_unit_id']);
+                foreach ($extraProducts as $extraProduct) {
+                    $loadedProducts[$extraProduct->id] = $extraProduct;
+                }
+            }
+
             $grouped = [];
             foreach ($saleItems as $item) {
                 $pid = $item->product_id;
@@ -276,7 +309,7 @@ class DashboardMetricsService
                         'product_id' => $pid,
                         'name' => $item->product_name_snapshot,
                         'sku' => $item->sku_snapshot,
-                        'unit' => $item->product?->baseUnit?->abbreviation ?? 'UND',
+                        'unit' => $loadedProducts[$pid]?->baseUnit?->abbreviation ?? 'UND',
                         'units_sold' => '0.0000',
                         'total_amount' => '0.00',
                         'sale_ids' => [],
@@ -335,21 +368,38 @@ class DashboardMetricsService
         // 5. Daily Sales Series (continuous date points across period)
         $dailySeries = $this->buildDailySeries($start, $end, $salesByDay, $purchasesByDay, $fullAccess);
 
-        // 6. Last 10 Inventory Movements (Kardex)
-        $recentMovements = Kardex::query()
+        // 6. Last 10 Inventory Movements (Kardex) — reuse already-loaded products & cached branches
+        $recentKardexRows = Kardex::query()
             ->where('business_id', $businessId)
             ->when($branchId !== null, fn (Builder $q) => $q->where('branch_id', $branchId))
-            ->with([
-                'product:id,sku,name,base_unit_id',
-                'product.baseUnit:id,abbreviation',
-                'branch:id,code,name',
-                'user:id,name',
-            ])
+            ->with('user:id,name')
             ->orderByDesc('movement_date')
             ->orderByDesc('id')
             ->limit(10)
-            ->get()
-            ->map(function (Kardex $entry) use ($fullAccess): array {
+            ->get();
+
+        $missingKardexProductIds = [];
+        foreach ($recentKardexRows as $entry) {
+            if ($entry->product_id !== null && ! isset($loadedProducts[$entry->product_id])) {
+                $missingKardexProductIds[$entry->product_id] = true;
+            }
+        }
+        if ($missingKardexProductIds !== []) {
+            $extraKardexProducts = Product::query()
+                ->whereIn('id', array_keys($missingKardexProductIds))
+                ->with('baseUnit:id,abbreviation')
+                ->get(['id', 'sku', 'name', 'base_unit_id']);
+            foreach ($extraKardexProducts as $extraProduct) {
+                $loadedProducts[$extraProduct->id] = $extraProduct;
+            }
+        }
+
+        $recentMovements = $recentKardexRows
+            ->map(function (Kardex $entry) use ($fullAccess, $loadedProducts, $branchesById): array {
+                $product = $loadedProducts[$entry->product_id] ?? null;
+                /** @var Branch|null $branchModel */
+                $branchModel = $branchesById->get($entry->branch_id);
+
                 return [
                     'id' => $entry->id,
                     'movement_date' => $entry->movement_date?->toIso8601String(),
@@ -363,16 +413,16 @@ class DashboardMetricsService
                     'unit_cost' => $fullAccess ? Money::normalize((string) $entry->unit_cost, Money::QUANTITY_SCALE) : null,
                     'total_cost' => $fullAccess ? Money::normalize((string) $entry->total_cost, Money::MONEY_SCALE) : null,
                     'notes' => $entry->notes,
-                    'product' => $entry->product ? [
-                        'id' => $entry->product->id,
-                        'sku' => $entry->product->sku,
-                        'name' => $entry->product->name,
-                        'unit' => $entry->product->baseUnit?->abbreviation ?? 'UND',
+                    'product' => $product ? [
+                        'id' => $product->id,
+                        'sku' => $product->sku,
+                        'name' => $product->name,
+                        'unit' => $product->baseUnit?->abbreviation ?? 'UND',
                     ] : null,
-                    'branch' => $entry->branch ? [
-                        'id' => $entry->branch->id,
-                        'code' => $entry->branch->code,
-                        'name' => $entry->branch->name,
+                    'branch' => $branchModel ? [
+                        'id' => $branchModel->id,
+                        'code' => $branchModel->code,
+                        'name' => $branchModel->name,
                     ] : null,
                     'user' => $entry->user ? [
                         'id' => $entry->user->id,

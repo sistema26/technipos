@@ -49,6 +49,11 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
         }
     }, [activeRole?.id, activeRole?.permissions.join(',')]);
 
+    const selectedPermissionSet = useMemo(
+        () => new Set(selectedPermissions),
+        [selectedPermissions],
+    );
+
     const isDirty = useMemo(() => {
         if (!activeRole) return false;
         const original = [...activeRole.permissions].sort().join(',');
@@ -66,11 +71,12 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
 
     const toggleGroup = (group: PermissionGroup) => {
         const groupPermNames = group.permissions.map((p) => p.name);
-        const allSelected = groupPermNames.every((name) => selectedPermissions.includes(name));
+        const allSelected = groupPermNames.every((name) => selectedPermissionSet.has(name));
 
         setSelectedPermissions((prev) => {
             if (allSelected) {
-                return prev.filter((name) => !groupPermNames.includes(name));
+                const toRemove = new Set(groupPermNames);
+                return prev.filter((name) => !toRemove.has(name));
             }
             const merged = new Set([...prev, ...groupPermNames]);
             return Array.from(merged).sort();
@@ -91,6 +97,7 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
             { permissions: selectedPermissions },
             {
                 preserveScroll: true,
+                only: ['roles', 'permissionGroups', 'auth', 'allowedTabs', 'flash', 'errors'],
                 onFinish: () => setSaving(false),
             },
         );
@@ -112,6 +119,7 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
             { name: trimmed, permissions: ['dashboard.view_limited'] },
             {
                 preserveScroll: true,
+                only: ['roles', 'permissionGroups', 'flash', 'errors'],
                 onSuccess: () => {
                     setCreateModalOpen(false);
                     setNewRoleName('');
@@ -271,7 +279,7 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
                             <div className="divide-y divide-border rounded-lg border border-border bg-surface">
                                 {permissionGroups.map((group) => {
                                     const selectedCount = group.permissions.filter((p) =>
-                                        selectedPermissions.includes(p.name),
+                                        selectedPermissionSet.has(p.name),
                                     ).length;
                                     const allSelected =
                                         group.permissions.length > 0 &&
@@ -318,7 +326,7 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
 
                                             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                                 {group.permissions.map((perm) => {
-                                                    const checked = selectedPermissions.includes(
+                                                    const checked = selectedPermissionSet.has(
                                                         perm.name,
                                                     );
                                                     return (
@@ -362,50 +370,52 @@ export function RolesTab({ roles, permissionGroups, serverErrors = {} }: RolesTa
                 </div>
             </div>
 
-            <Modal
-                open={createModalOpen}
-                onClose={() => !creatingRole && setCreateModalOpen(false)}
-                size="sm"
-                title="Crear rol personalizado"
-                description="Luego podrá asignar permisos granulares desde la matriz."
-                footer={
-                    <div className="flex items-center justify-end gap-2">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            disabled={creatingRole}
-                            onClick={() => setCreateModalOpen(false)}
-                        >
-                            Cancelar
-                        </Button>
-                        <Button
-                            type="submit"
-                            form="create-role-form"
-                            variant="primary"
-                            loading={creatingRole}
-                        >
-                            Crear rol
-                        </Button>
-                    </div>
-                }
-            >
-                <form
-                    id="create-role-form"
-                    onSubmit={handleCreateRole}
-                    className="space-y-4"
-                    noValidate
+            {createModalOpen && (
+                <Modal
+                    open={createModalOpen}
+                    onClose={() => !creatingRole && setCreateModalOpen(false)}
+                    size="sm"
+                    title="Crear rol personalizado"
+                    description="Luego podrá asignar permisos granulares desde la matriz."
+                    footer={
+                        <div className="flex items-center justify-end gap-2">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                disabled={creatingRole}
+                                onClick={() => setCreateModalOpen(false)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                type="submit"
+                                form="create-role-form"
+                                variant="primary"
+                                loading={creatingRole}
+                            >
+                                Crear rol
+                            </Button>
+                        </div>
+                    }
                 >
-                    <Input
-                        label="Nombre del rol"
-                        required
-                        value={newRoleName}
-                        onChange={(e) => setNewRoleName(e.target.value)}
-                        error={newRoleError ?? serverErrors.name}
-                        placeholder="Ej. bodeguero, cajero_nocturno"
-                        hint="Se normalizará automáticamente a identificador interno sin espacios."
-                    />
-                </form>
-            </Modal>
+                    <form
+                        id="create-role-form"
+                        onSubmit={handleCreateRole}
+                        className="space-y-4"
+                        noValidate
+                    >
+                        <Input
+                            label="Nombre del rol"
+                            required
+                            value={newRoleName}
+                            onChange={(e) => setNewRoleName(e.target.value)}
+                            error={newRoleError ?? serverErrors.name}
+                            placeholder="Ej. bodeguero, cajero_nocturno"
+                            hint="Se normalizará automáticamente a identificador interno sin espacios."
+                        />
+                    </form>
+                </Modal>
+            )}
         </div>
     );
 }

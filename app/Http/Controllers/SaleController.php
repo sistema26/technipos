@@ -13,6 +13,7 @@ use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\StockMovement;
 use App\Support\Money;
+use App\Support\TenantContextCache;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -24,6 +25,7 @@ class SaleController extends Controller
 {
     public function __construct(
         private readonly SalesContextResolver $contextResolver,
+        private readonly TenantContextCache $contextCache,
     ) {}
 
     public function index(Request $request): InertiaResponse|JsonResponse
@@ -101,11 +103,12 @@ class SaleController extends Controller
             ? Money::div($confirmedTotal, $activeCount, 2)
             : '0.00';
 
+        $branchesById = $this->contextCache->activeBranches((int) $business->id)->keyBy('id');
+
         $sales = $query
             ->with([
                 'user:id,name,email',
                 'voidedBy:id,name',
-                'branch:id,code,name',
                 'payments',
             ])
             ->withCount('items')
@@ -113,7 +116,13 @@ class SaleController extends Controller
             ->orderByDesc('id')
             ->paginate($perPage)
             ->withQueryString()
-            ->through(fn (Sale $sale): array => $this->serializeSale($sale));
+            ->through(function (Sale $sale) use ($branchesById): array {
+                if ($branchesById->has($sale->branch_id)) {
+                    $sale->setRelation('branch', $branchesById->get($sale->branch_id));
+                }
+
+                return $this->serializeSale($sale);
+            });
 
         $summary = [
             'confirmed_total' => $confirmedTotal,
@@ -185,18 +194,21 @@ class SaleController extends Controller
     {
         $requestedBranchId = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
         $context = $this->contextResolver->resolve($request, $requestedBranchId);
+        $wantsJson = $this->wantsJsonResponse($request);
 
         $sale = $action->execute(
             $context['user'],
             $context['business'],
             $context['branch'],
             $request->validated(),
+            $wantsJson,
         );
 
         $idempotentReplay = ! $sale->wasRecentlyCreated;
-        $serialized = $this->serializeSale($sale);
 
-        if ($this->wantsJsonResponse($request)) {
+        if ($wantsJson) {
+            $serialized = $this->serializeSale($sale);
+
             return response()->json([
                 'message' => $idempotentReplay
                     ? "Venta {$sale->sale_number} recuperada (operación idempotente)."

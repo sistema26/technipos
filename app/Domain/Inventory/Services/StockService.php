@@ -38,7 +38,8 @@ class StockService
         int $userId,
         ?string $notes = null,
         bool $allowNegative = false,
-        bool $updateAverageCost = false
+        bool $updateAverageCost = false,
+        ?StockBalance $lockedBalance = null
     ): array {
         $execute = function () use (
             $businessId,
@@ -54,7 +55,8 @@ class StockService
             $userId,
             $notes,
             $allowNegative,
-            $updateAverageCost
+            $updateAverageCost,
+            $lockedBalance
         ): array {
             $qtyIn = Money::normalize($quantityIn, Money::QUANTITY_SCALE);
             $qtyOut = Money::normalize($quantityOut, Money::QUANTITY_SCALE);
@@ -79,7 +81,14 @@ class StockService
                 throw new InvalidArgumentException('El movimiento debe registrar una cantidad de entrada o salida mayor a cero.');
             }
 
-            $balance = $this->lockOrCreateBalance($businessId, $branchId, $productId, $cost);
+            $balance = (
+                $lockedBalance instanceof StockBalance
+                && (int) $lockedBalance->business_id === $businessId
+                && (int) $lockedBalance->branch_id === $branchId
+                && (int) $lockedBalance->product_id === $productId
+            )
+                ? $lockedBalance
+                : $this->lockOrCreateBalance($businessId, $branchId, $productId, $cost);
 
             $balanceBefore = Money::normalize((string) $balance->quantity, Money::QUANTITY_SCALE);
             $reserved = Money::normalize((string) $balance->reserved_quantity, Money::QUANTITY_SCALE);

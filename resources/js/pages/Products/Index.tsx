@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, router } from '@inertiajs/react';
 import {
     ArrowLeftRight,
@@ -42,7 +42,13 @@ import {
     type ProductCatalogRow,
     type UnitOptionItem,
 } from './ProductFormDrawer';
-import { CategoriesManager, UnitsManager } from './CategoriesUnitsManager';
+
+const CategoriesManager = lazy(() =>
+    import('./CategoriesUnitsManager').then((m) => ({ default: m.CategoriesManager })),
+);
+const UnitsManager = lazy(() =>
+    import('./CategoriesUnitsManager').then((m) => ({ default: m.UnitsManager })),
+);
 
 type CatalogTab = 'catalog' | 'categories' | 'units';
 
@@ -95,6 +101,7 @@ export default function ProductsIndex({
 
     const [drawerOpen, setDrawerOpen] = useState(false);
     const [editingProduct, setEditingProduct] = useState<ProductCatalogRow | null>(null);
+    const [busyProductId, setBusyProductId] = useState<number | null>(null);
 
     const debouncedSearch = useDebounce(search, 300);
     const isFirstRender = useRef(true);
@@ -115,6 +122,7 @@ export default function ProductsIndex({
                 preserveState: true,
                 preserveScroll: true,
                 replace: true,
+                only: ['products', 'filters'],
             },
         );
     }, [debouncedSearch, categoryFilter, statusFilter]);
@@ -163,23 +171,28 @@ export default function ProductsIndex({
         [summary],
     );
 
-    const openCreateDrawer = () => {
+    const openCreateDrawer = useCallback(() => {
         setEditingProduct(null);
         setDrawerOpen(true);
-    };
+    }, []);
 
-    const openEditDrawer = (product: ProductCatalogRow) => {
+    const openEditDrawer = useCallback((product: ProductCatalogRow) => {
         setEditingProduct(product);
         setDrawerOpen(true);
-    };
+    }, []);
 
-    const handleToggleStatus = (product: ProductCatalogRow) => {
+    const handleToggleStatus = useCallback((product: ProductCatalogRow) => {
+        setBusyProductId(product.id);
         router.patch(
             `/products/${product.id}/toggle`,
             {},
-            { preserveScroll: true },
+            {
+                preserveScroll: true,
+                only: ['products', 'summary', 'flash', 'errors'],
+                onFinish: () => setBusyProductId(null),
+            },
         );
-    };
+    }, []);
 
     const clearFilters = () => {
         setSearch('');
@@ -189,7 +202,7 @@ export default function ProductsIndex({
 
     const hasActiveFilters = search !== '' || categoryFilter !== '' || statusFilter !== 'all';
 
-    const columns: EditorialColumn<ProductCatalogRow>[] = [
+    const columns = useMemo<EditorialColumn<ProductCatalogRow>[]>(() => [
         {
             key: 'product',
             header: 'Producto',
@@ -356,11 +369,12 @@ export default function ProductsIndex({
                             </Button>
                             <button
                                 type="button"
+                                disabled={busyProductId === row.id}
                                 onClick={() => handleToggleStatus(row)}
                                 title={row.is_active ? 'Desactivar producto' : 'Activar producto'}
                                 aria-label={row.is_active ? 'Desactivar producto' : 'Activar producto'}
                                 className={cn(
-                                    'inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                                    'inline-flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40 disabled:cursor-wait',
                                     row.is_active
                                         ? 'text-ink-muted hover:bg-warning-soft hover:text-warning'
                                         : 'text-ink-muted hover:bg-success-soft hover:text-success',
@@ -373,6 +387,8 @@ export default function ProductsIndex({
                     {canViewKardex && (
                         <Link
                             href={`/kardex?product_id=${row.id}`}
+                            prefetch="hover"
+                            cacheFor="30s"
                             title="Ver Kardex del producto"
                             aria-label={`Ver Kardex de ${row.name}`}
                             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-surface-hover hover:text-primary"
@@ -383,7 +399,16 @@ export default function ProductsIndex({
                 </div>
             ),
         },
-    ];
+    ], [
+        branch?.code,
+        busyProductId,
+        canEdit,
+        canViewKardex,
+        currency.decimals,
+        currency.symbol,
+        handleToggleStatus,
+        openEditDrawer,
+    ]);
 
     return (
         <AppLayout title="Productos y Catálogo">
@@ -402,6 +427,8 @@ export default function ProductsIndex({
                         <>
                             <Link
                                 href="/inventory"
+                                prefetch="hover"
+                                cacheFor="30s"
                                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3.5 text-sm font-medium text-ink transition-colors hover:bg-surface-subtle"
                             >
                                 <Boxes className="h-4 w-4 text-ink-muted" />
@@ -580,19 +607,35 @@ export default function ProductsIndex({
                 )}
 
                 {activeTab === 'categories' && (
-                    <CategoriesManager categories={categories} />
+                    <Suspense
+                        fallback={
+                            <div className="h-64 animate-pulse rounded-lg border border-border bg-surface-subtle" />
+                        }
+                    >
+                        <CategoriesManager categories={categories} />
+                    </Suspense>
                 )}
 
-                {activeTab === 'units' && <UnitsManager units={units} />}
+                {activeTab === 'units' && (
+                    <Suspense
+                        fallback={
+                            <div className="h-64 animate-pulse rounded-lg border border-border bg-surface-subtle" />
+                        }
+                    >
+                        <UnitsManager units={units} />
+                    </Suspense>
+                )}
             </div>
 
-            <ProductFormDrawer
-                open={drawerOpen}
-                product={editingProduct}
-                categories={categories}
-                units={units}
-                onClose={() => setDrawerOpen(false)}
-            />
+            {drawerOpen && (
+                <ProductFormDrawer
+                    open={drawerOpen}
+                    product={editingProduct}
+                    categories={categories}
+                    units={units}
+                    onClose={() => setDrawerOpen(false)}
+                />
+            )}
         </AppLayout>
     );
 }

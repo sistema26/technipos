@@ -292,12 +292,19 @@ export function AppLayout({
     };
 
     // Mobile Bottom Nav slots: Dashboard, POS (highlighted), Inventario, Compras, Más
-    const bottomNavIds = ['dashboard', 'pos', 'inventory', 'purchases'] as const;
-    const mobileBottomItems = bottomNavIds
-        .map((id) => visibleNavItems.find((item) => item.id === id))
-        .filter((item): item is NavItem => Boolean(item));
-    const secondaryDrawerItems = visibleNavItems.filter(
-        (item) => !mobileBottomItems.some((primary) => primary.id === item.id),
+    const mobileBottomItems = useMemo(() => {
+        const bottomNavIds = ['dashboard', 'pos', 'inventory', 'purchases'] as const;
+        return bottomNavIds
+            .map((id) => visibleNavItems.find((item) => item.id === id))
+            .filter((item): item is NavItem => Boolean(item));
+    }, [visibleNavItems]);
+
+    const secondaryDrawerItems = useMemo(
+        () =>
+            visibleNavItems.filter(
+                (item) => !mobileBottomItems.some((primary) => primary.id === item.id),
+            ),
+        [visibleNavItems, mobileBottomItems],
     );
 
     const groupedNav = useMemo(() => {
@@ -338,6 +345,8 @@ export function AppLayout({
                                 <li key={item.id}>
                                     <Link
                                         href={item.href}
+                                        prefetch="hover"
+                                        cacheFor="30s"
                                         onClick={onNavigate}
                                         aria-current={active ? 'page' : undefined}
                                         className={cn(
@@ -417,13 +426,15 @@ export function AppLayout({
 
             <ToastContainer />
 
-            <CommandPalette
-                open={commandOpen}
-                onClose={() => setCommandOpen(false)}
-                items={commandItems}
-                canSearchProducts={canSearchProducts}
-                canSearchSales={canSearchSales}
-            />
+            {commandOpen && (
+                <CommandPalette
+                    open={commandOpen}
+                    onClose={() => setCommandOpen(false)}
+                    items={commandItems}
+                    canSearchProducts={canSearchProducts}
+                    canSearchSales={canSearchSales}
+                />
+            )}
 
             <div className="flex min-h-dvh">
                 {/* =================================================================
@@ -454,6 +465,8 @@ export function AppLayout({
                                 <Link
                                     key={item.id}
                                     href={item.href}
+                                    prefetch="hover"
+                                    cacheFor="30s"
                                     title={item.label}
                                     aria-label={item.label}
                                     aria-current={active ? 'page' : undefined}
@@ -521,6 +534,8 @@ export function AppLayout({
                     >
                         <Link
                             href="/dashboard"
+                            prefetch="hover"
+                            cacheFor="30s"
                             className="flex min-w-0 items-center gap-2.5"
                             title="TechNiPos"
                         >
@@ -572,6 +587,8 @@ export function AppLayout({
                                     <Link
                                         key={item.id}
                                         href={item.href}
+                                        prefetch="hover"
+                                        cacheFor="30s"
                                         title={item.label}
                                         aria-label={item.label}
                                         aria-current={active ? 'page' : undefined}
@@ -629,6 +646,8 @@ export function AppLayout({
                         <div className="flex min-w-0 flex-1 items-center gap-2.5">
                             <Link
                                 href="/dashboard"
+                                prefetch="hover"
+                                cacheFor="30s"
                                 className="flex items-center gap-2 md:hidden"
                                 aria-label="TechNiPos Inicio"
                             >
@@ -687,6 +706,8 @@ export function AppLayout({
                             {canCreateSale && !isRouteActive(page.url, '/pos') && (
                                 <Link
                                     href="/pos"
+                                    prefetch="hover"
+                                    cacheFor="30s"
                                     className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-semibold text-accent-fg transition-colors hover:bg-accent-hover sm:px-3.5 sm:text-sm"
                                 >
                                     <Plus className="h-4 w-4 shrink-0" strokeWidth={2} />
@@ -763,6 +784,8 @@ export function AppLayout({
                                                 {visibleNavItems.some((item) => item.id === 'settings') && (
                                                     <Link
                                                         href="/settings"
+                                                        prefetch="hover"
+                                                        cacheFor="30s"
                                                         role="menuitem"
                                                         onClick={() => setUserMenuOpen(false)}
                                                         className="flex items-center gap-2.5 px-3.5 py-2 text-sm text-ink transition-colors hover:bg-surface-subtle"
@@ -825,6 +848,8 @@ export function AppLayout({
                                 <Link
                                     key={item.id}
                                     href={item.href}
+                                    prefetch="hover"
+                                    cacheFor="30s"
                                     aria-current={active ? 'page' : undefined}
                                     className={cn(
                                         'flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium transition-colors',
@@ -920,6 +945,8 @@ export function AppLayout({
                                         <li key={item.id}>
                                             <Link
                                                 href={item.href}
+                                                prefetch="hover"
+                                                cacheFor="30s"
                                                 onClick={() => setMoreDrawerOpen(false)}
                                                 className={cn(
                                                     'flex min-h-[46px] items-center gap-3 px-2 py-2.5 text-sm font-medium transition-colors',
