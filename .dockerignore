@@ -1,0 +1,59 @@
+# Version control & editor metadata
+.git
+.gitignore
+.gitattributes
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+.cursor
+.codex
+.nova
+.zed
+
+# Secrets & local environment files (configured in HF Space Secrets/Variables)
+.env
+.env.*
+!.env.example
+auth.json
+storage/*.key
+
+# Dependencies & built artifacts (rebuilt cleanly in multi-stage Dockerfile)
+node_modules
+vendor
+public/build
+public/hot
+public/storage
+
+# Local SQLite databases & test caches
+database/database.sqlite
+database/*.sqlite
+database/*.sqlite-*
+.phpunit.cache
+.phpunit.result.cache
+tests
+
+# Stale Laravel caches & local runtime logs/devtools
+bootstrap/cache/*.php
+storage/logs/*
+!storage/logs/.gitignore
+storage/framework/cache/data/*
+!storage/framework/cache/data/.gitignore
+storage/framework/cache/locks/*
+!storage/framework/cache/locks/.gitignore
+storage/framework/sessions/*
+!storage/framework/sessions/.gitignore
+storage/framework/testing/*
+!storage/framework/testing/.gitignore
+storage/framework/views/*
+!storage/framework/views/.gitignore
+storage/inertia-devtools
+storage/pail
+*.log
+
+# Firebase Hosting & Render Blueprint files (not needed inside container)
+hosting
+.firebase
+.firebaserc
+firebase.json
+render.yaml
